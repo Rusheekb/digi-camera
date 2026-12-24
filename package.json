@@ -1,0 +1,14 @@
+{
+  "name": "digi-camera",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Shoot and convert photos in the flash-lit compact-camera style of the Canon G7 X.",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node tests/smoke.mjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.50.0"
+  }
+}

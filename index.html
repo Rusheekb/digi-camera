@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>digi — G7X-style camera</title>
+<meta name="description" content="Shoot and convert photos in the flash-lit compact-camera style of the Canon G7 X.">
+<meta name="theme-color" content="#0b0b0c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="digi">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <div class="brand" aria-label="digi"><span class="ring"></span>digi</div>
+    <nav class="tabs" role="tablist" aria-label="Sections">
+      <button role="tab" data-tab="camera" aria-selected="true">Camera</button>
+      <button role="tab" data-tab="convert" aria-selected="false">Convert</button>
+      <button role="tab" data-tab="roll" aria-selected="false">Roll<span class="count" id="rollCount"></span></button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- ───────── Camera ───────── -->
+    <section class="view on" id="view-camera" aria-label="Camera">
+      <div class="stage" id="camStage">
+        <div class="frame" id="camFrame">
+          <canvas id="camCanvas"></canvas>
+          <div class="af" id="camAf"></div>
+          <div class="hud">
+            <div class="hud-row top-row">
+              <button class="osd-btn" id="camFlash" aria-pressed="true" aria-label="Flash">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.5 2 5 13.5h5.2L9 22l9-12h-5.4z"/></svg><span>ON</span>
+              </button>
+              <button class="osd-btn" id="camAspect" aria-label="Aspect ratio"><span>4:3</span></button>
+              <button class="osd-btn" id="camStamp" aria-pressed="false" aria-label="Date stamp"><span>DATE</span></button>
+              <span class="osd shots" id="camShots">[ 9999]</span>
+            </div>
+            <div class="zooms" id="camZooms" role="group" aria-label="Focal length"></div>
+            <div class="hud-row bottom-row">
+              <span class="osd"><b class="mode">P</b> <span id="camFocal">24mm</span> F1.8</span>
+              <span class="osd" id="camLookName">FLASH</span>
+              <span class="osd">ISO AUTO</span>
+            </div>
+          </div>
+          <div class="blink" id="camBlink"></div>
+        </div>
+        <div class="notice" id="camNotice" hidden>
+          <div class="lens" aria-hidden="true"></div>
+          <h2 id="camNoticeTitle">Camera is off</h2>
+          <p id="camNoticeText">Allow camera access to shoot in the G7X style.</p>
+          <div class="notice-actions">
+            <button class="btn primary" id="camRetry">Turn on camera</button>
+            <button class="btn" id="camToConvert">Convert a photo instead</button>
+          </div>
+        </div>
+      </div>
+      <div class="looks" id="camLooks" role="group" aria-label="Look"></div>
+      <div class="shutterbar">
+        <button class="thumb" id="camThumb" aria-label="Open roll"></button>
+        <button class="shutter" id="camShutter" aria-label="Take photo"><span></span></button>
+        <button class="round" id="camFlip" aria-label="Switch camera">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7h-3.2l-1.4-2H8.6L7.2 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M8.5 13.5a3.5 3.5 0 0 1 6-2.4M15.5 13.5a3.5 3.5 0 0 1-6 2.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="m14.7 9.2.1 2.2-2.2.1M9.3 17.8l-.1-2.2 2.2-.1" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
+      <video id="camVideo" playsinline muted autoplay></video>
+    </section>
+
+    <!-- ───────── Convert ───────── -->
+    <section class="view" id="view-convert" aria-label="Convert">
+      <div class="empty" id="edEmpty">
+        <div class="swap" aria-hidden="true"><span class="card a"></span><span class="arrow">→</span><span class="card b"></span></div>
+        <h2>Turn your photos into G7X shots</h2>
+        <p>Pick photos from your library. They get the direct-flash, warm-skin, soft-glow treatment — processed on your device, never uploaded.</p>
+        <button class="btn primary big" id="edPick">Choose photos</button>
+        <p class="fine">or drop images anywhere on this page</p>
+      </div>
+      <div class="editor" id="editor" hidden>
+        <div class="stage" id="edStage">
+          <div class="frame" id="edFrame">
+            <canvas id="edCanvas"></canvas>
+            <div class="af" id="edAf"></div>
+            <span class="osd badge" id="edBadge" hidden>ORIGINAL</span>
+            <button class="osd-btn compare" id="edCompare" aria-label="Hold to see the original">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M12 5a7 7 0 1 0 0 14Z"/><circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/></svg><span>HOLD</span>
+            </button>
+          </div>
+        </div>
+        <div class="strip" id="edStrip" hidden></div>
+        <div class="looks" id="edLooks" role="group" aria-label="Look"></div>
+        <div class="tools" id="edTools" role="group" aria-label="Adjustments"></div>
+        <div class="slider">
+          <input type="range" id="edRange" min="0" max="1" step="0.01" aria-label="Adjustment amount">
+          <button class="reset" id="edReset" aria-label="Reset this adjustment">Reset</button>
+        </div>
+        <div class="actions">
+          <button class="btn" id="edAdd">+ Photos</button>
+          <button class="btn" id="edAspect" aria-label="Crop">Crop: Original</button>
+          <button class="btn" id="edStamp" aria-pressed="false">Date</button>
+          <button class="btn primary" id="edSave">Save</button>
+        </div>
+      </div>
+      <input type="file" id="edFile" accept="image/*" multiple hidden>
+    </section>
+
+    <!-- ───────── Roll ───────── -->
+    <section class="view" id="view-roll" aria-label="Roll">
+      <div class="empty" id="rollEmpty">
+        <div class="lens" aria-hidden="true"></div>
+        <h2>No photos yet</h2>
+        <p>Everything you shoot or convert lands here. Photos stay on this device.</p>
+      </div>
+      <div class="grid" id="rollGrid"></div>
+    </section>
+  </main>
+</div>
+
+<div class="viewer" id="viewer" hidden>
+  <div class="viewer-top">
+    <span class="osd" id="viewerInfo"></span>
+    <button class="round small" id="viewerClose" aria-label="Close">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+  <div class="viewer-img"><img id="viewerImg" alt="Photo"></div>
+  <div class="actions">
+    <button class="btn danger" id="viewerDelete">Delete</button>
+    <button class="btn" id="viewerShare">Share</button>
+    <button class="btn primary" id="viewerSave">Save</button>
+  </div>
+</div>
+
+<div class="screenflash" id="screenFlash"></div>
+<div class="busy" id="busy" hidden><div class="spinner"></div><span id="busyText">Developing…</span></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
