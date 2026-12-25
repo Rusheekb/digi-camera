@@ -1,9 +1,9 @@
 # digi
 
-A camera and photo converter for the look everyone posts from the Canon PowerShot G7 X: direct flash, glowing skin, warm colour, soft f/1.8 highlights, and a background that falls away into the dark.
+A camera and photo converter for the look everyone posts from the Canon PowerShot G7 X: dense, slightly underexposed colour, warm light, bronzed glowing skin, highlights that stay soft instead of blowing out, and a flash that lets the background fall away.
 
 - **Camera** — a live viewfinder that already shows the finished look. Flash, focal length (24/35/50/85mm), aspect ratio and an optional date stamp, like the back of a compact.
-- **Convert** — pick photos you already have and restyle them. Seven looks, ten adjustments, hold-to-compare, tap the subject to aim the flash, save one or all at full resolution.
+- **Convert** — pick photos you already have and restyle them. Seven looks, thirteen adjustments, hold-to-compare, tap the subject to aim the flash, save one or all at full resolution.
 - **Roll** — everything you shoot or convert, stored on the device.
 
 Everything runs in the browser on your device (WebGL 2). Photos are never uploaded. It installs to the home screen and works offline.
@@ -26,13 +26,13 @@ On a phone, use the browser's *Add to Home Screen* to install it.
 
 | Look | What it is |
 | --- | --- |
-| Flash | The signature shot: direct flash on the subject, dim warm background, smoothed bright skin |
-| Portrait | Warm daylight, Portrait picture style, slight underexposure |
-| Golden | Sunset: a third of a stop under for dense colour, amber glow |
-| Dream | Wide-open softness and bloom, pinker skin |
-| Night | No flash: high-ISO grain, glowing lights |
+| Flash | Warm flash on the subject while the background drops away. Works at night and as fill flash in daylight |
+| Sun | Hard sunlight and deep shadows, highlights held well below white |
+| Coast | Daylight: bronzed skin, teal water, deep sky |
+| Golden | Golden hour: amber light, matte olive shadows |
+| Dream | Soft and glowing, pinker skin |
+| Night | No flash: warm, grainy, glowing lights |
 | Y2K | Cooler, harder, clipped: the early-digital variant |
-| Standard | Clean camera colour without the flash |
 
 All of them are plain parameter sets in [`js/looks.js`](js/looks.js); add your own there.
 
@@ -40,13 +40,13 @@ All of them are plain parameter sets in [`js/looks.js`](js/looks.js); add your o
 
 One WebGL 2 engine ([`js/engine.js`](js/engine.js), shaders in [`js/shaders.js`](js/shaders.js)) renders both the live preview and the full-resolution export, so they match:
 
-1. **Skin** — an edge-preserving blur limited to skin tones (what direct flash does to pores).
+1. **Skin smoothing** — an edge-preserving blur limited to skin tones.
 2. **Scene light** — a tiny blurred copy of the frame tells the shader how bright each region and the subject are.
-3. **Flash** — the subject is exposed to a fixed brightness and neutral colour while the rest drops and stays warm; it backs off automatically in daylight, where a flash is only fill.
-4. **Halation** — clipped highlights bleed a soft warm glow.
-5. **Lens** — a little softness, in-camera sharpening, corner falloff and a trace of fringing.
-6. **Colour** — in OKLab: skin hues pulled together, reds and yellows toward orange, blues toward cyan, greens calmed.
-7. **Tone** — a short shoulder that lets highlights clip, an S-curve, real blacks. The opposite of phone HDR.
+3. **Flash** — the subject is exposed to a fixed brightness while the rest drops and stays warm. In daylight it becomes fill flash: the subject holds, the background goes down.
+4. **Halation** — bright areas bleed a soft warm glow.
+5. **Lens** — softness, light sharpening, corner falloff and a trace of fringing.
+6. **Colour** — in OKLab: skin pulled to one rich red-orange tan with glossy highlights, blues toward teal, greens toward olive, yellows toward orange.
+7. **Tone** — underexposed, an S-curve, and highlights pulled below white rather than clipped; optional matte blacks and a cream/olive split tone.
 8. **Sensor** — fine luminance grain and a little chroma speckle in the shadows.
 
 ## Limits worth knowing
@@ -54,7 +54,7 @@ One WebGL 2 engine ([`js/engine.js`](js/engine.js), shaders in [`js/shaders.js`]
 - **Flash is simulated from a single image.** There is no depth map, so the falloff is centred on the point you tap (or the largest face, where the browser can detect one) rather than following true distance. For real light, the camera also fires the screen (front camera) or the phone's LED (rear camera, where the browser allows it).
 - **Still resolution depends on the browser.** Android Chrome can take a full-resolution still; iOS Safari only exposes video frames, so photos there are about 2–3 MP. Zoom is a digital crop.
 - **Converted photos carry no EXIF** and are capped at 4096 px on the long edge.
-- It is an interpretation of a look, tuned by eye against descriptions and settings guides — not a measured profile of the camera.
+- It is an interpretation of a look, tuned against measurements of reference photos in the style — not a measured profile of the camera.
 
 ## Test
 

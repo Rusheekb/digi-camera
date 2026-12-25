@@ -33,7 +33,7 @@ float skinMask(vec3 c){
 // Scene light shared by BLOOM and GRADE so the glow matches the relit image.
 const LIGHT = `
 uniform float uEv, uTemp, uTint, uDehdr, uVig, uAspect;
-uniform float uFlash, uAmbient, uFlashPow, uFlashFill, uFlashR, uFlashCool;
+uniform float uFlash, uAmbient, uFlashPow, uFlashFill, uFlashR, uFlashCool, uFlashNeutral;
 uniform vec2 uFlashC;
 
 // Direct on-camera flash: bright at the subject, falling off fast behind it.
@@ -43,7 +43,7 @@ float flashMask(vec2 uv, float skinLow){
   if(p.y > 0.0) p.y *= 0.62;            // bodies continue below the face
   float d = length(p)/uFlashR;
   float m = 1.0/(1.0 + d*d*d);
-  return clamp(m*(0.82 + 0.55*skinLow), 0.0, 1.0);
+  return clamp(m*(0.66 + 0.95*skinLow), 0.0, 1.0);
 }
 
 // How bright the subject under the flash point already is (linear).
@@ -55,8 +55,9 @@ float subjectLum(sampler2D low){
   return dot(s/6.0, LUMA);
 }
 
-// scene = mean luminance of the whole frame. In daylight a flash is only a
-// fill light, so the relight eases off as the scene gets brighter.
+// scene = mean luminance of the whole frame. In daylight the flash cannot
+// overpower the sun, so it works as fill: the subject holds its exposure while
+// the background is taken down, which is what gives daytime flash its mood.
 // subj  = subjectLum(): the flash exposes for the subject, so a dim subject
 // gets a lot of light and an already bright one very little.
 vec3 light(vec3 c, vec2 uv, vec4 low, float scene, float subj){
@@ -69,9 +70,9 @@ vec3 light(vec3 c, vec2 uv, vec4 low, float scene, float subj){
   wb /= dot(wb, LUMA);
   float m = flashMask(uv, low.a);
   // A flash lights the subject evenly no matter how dim the room was.
-  float fill = pow(clamp(0.22/max(mix(bl, subj, 0.75), 0.012), 0.55, 6.0), uFlashFill);
-  vec3 amb = wb * mix(uAmbient, 0.90, day) * vec3(1.05, 1.0, 0.92);
-  vec3 fl  = mix(wb, vec3(1.0), 0.80) * vec3(1.0-uFlashCool, 1.0, 1.0+uFlashCool*1.6) * mix(uFlashPow, 1.10, day) * fill;
+  float fill = pow(clamp(0.34/max(mix(bl, subj, 0.75), 0.012), 0.55, 9.0), uFlashFill);
+  vec3 amb = wb * mix(uAmbient, min(uAmbient+0.20, 1.0), day) * vec3(1.05, 1.0, 0.92);
+  vec3 fl  = mix(wb, vec3(1.0), uFlashNeutral) * vec3(1.0-uFlashCool, 1.0, 1.0+uFlashCool*1.6) * mix(uFlashPow, 1.06, day) * fill;
   c *= mix(wb, mix(amb, fl, m), uFlash);
   float l = dot(c, LUMA);
   c *= 1.0 + uFlash*m*0.18*(1.0-day)*smoothstep(0.18, 0.85, l);   // specular pop on lit skin
@@ -142,6 +143,7 @@ uniform vec2 uPx;
 uniform float uScale, uSoftLod, uSeed;
 uniform float uStrength, uSoft, uSharp, uCA, uBloom, uSkin;
 uniform float uCanon, uSat, uVib, uContrast, uBlacks, uWhites, uGrain;
+uniform float uHiCut, uFade, uSplit, uBronze, uSheen;
 
 vec3 lin2lab(vec3 c){
   float l = 0.4122214708*c.r + 0.5363325363*c.g + 0.0514459929*c.b;
@@ -165,8 +167,9 @@ float band(float h, float c, float w){
   float d = abs(h-c); d = min(d, 6.2831853-d);
   return exp(-d*d/(w*w));
 }
-// Compact-camera JPEG colour: reds and yellows lean to orange, skin hues are
-// pulled together into one peachy tone, blues lean to cyan, greens calm down.
+// The colour of the edited G7X look, measured from reference photos: skin is
+// pulled to one bronzed red-orange (about 40 degrees in OKLab) and made richer,
+// blues lean teal, greens go olive, yellows lean to orange.
 vec3 cameraColor(vec3 c, float skin){
   vec3 lab = lin2lab(c);
   float C = length(lab.yz);
@@ -177,9 +180,13 @@ vec3 cameraColor(vec3 c, float skin){
   float wGrn = band(h, 2.48, 0.45);
   float wBlu = band(h, 4.50, 0.50);
   float k = uCanon;
-  h += k*(wRed*0.11 - wYel*0.12 - wGrn*0.10 - wBlu*0.07);
-  h += k*wSkn*0.45*(0.89 - h);
-  C *= 1.0 + k*(wBlu*0.14 - wGrn*0.14 + wRed*0.04 - wYel*0.05);
+  float sk = wSkn*smoothstep(0.04, 0.45, skin);        // skin by hue and by chroma cluster
+  h += k*(wRed*0.09 - wYel*0.12 - wGrn*0.14 - wBlu*0.04);
+  h += k*wSkn*0.30*(0.76 - h);
+  h += uBronze*sk*0.70*(0.72 - h);
+  C *= 1.0 + k*(-wBlu*0.18 - wGrn*0.12 + wRed*0.04 - wYel*0.05);
+  C *= 1.0 + uBronze*sk*0.50*(1.0 - smoothstep(0.07, 0.13, C));   // enrich pale skin, leave rich skin alone
+  lab.x *= 1.0 - uBronze*sk*0.05;
   float protect = max(wSkn, skin)*0.6;
   C *= 1.0 + uVib*(1.0 - smoothstep(0.0, 0.24, C))*(1.0 - protect);
   C *= uSat;
@@ -218,6 +225,11 @@ void main(){
   g.r += texture(uImg, 0.5+dc*(1.0+ca)).r - orig.r;
   g.b += texture(uImg, 0.5+dc*(1.0-ca)).b - orig.b;
 
+  // --- skin sheen: lift what is already brighter than its surroundings
+  vec3 wide = textureLod(uImg, uv, uSoftLod + 2.6).rgb;
+  float hl = max(dot(orig, LUMA) - dot(wide, LUMA), 0.0);
+  g *= 1.0 + uSheen*skin*min(hl*4.5, 0.6);
+
   // --- light
   float scene = dot(toLin(textureLod(uImg, vec2(0.5), 16.0).rgb), LUMA);
   vec3 c = light(toLin(clamp(g, 0.0, 1.0)), uv, texture(uLow, uv), scene, subjectLum(uLow));
@@ -242,6 +254,14 @@ void main(){
   t = max((t-uBlacks)/(1.0-uBlacks), 0.0);
   float hi = smoothstep(0.82, 1.0, max(t.r, max(t.g, t.b)));
   t = mix(t, vec3(dot(t, LUMA)), hi*0.30);
+  // Muted highlights: the top of the range is pulled down instead of clipping.
+  t -= uHiCut*pow(t, vec3(2.5));
+  // Split tone: blue comes out of the highlights (cream), shadows go olive.
+  float Lt = dot(t, LUMA);
+  float wh = smoothstep(0.35, 1.0, Lt), ws = 1.0 - smoothstep(0.0, 0.45, Lt);
+  t += uSplit*(wh*vec3(0.020, 0.004, -0.060) + ws*vec3(0.000, 0.012, -0.022)*smoothstep(0.0, 0.08, Lt));
+  // Matte blacks with an olive cast.
+  t = t*(1.0-uFade) + uFade*vec3(0.92, 1.0, 0.45);
 
   // --- sensor noise: fine luminance grain, a little chroma speckle in shadows
   vec2 gp = gl_FragCoord.xy/max(uScale, 1.0);

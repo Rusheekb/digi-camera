@@ -137,6 +137,7 @@ export class Engine {
     gl.uniform1f(u.uDehdr, P.dehdr); gl.uniform1f(u.uVig, P.vig); gl.uniform1f(u.uAspect, aspect);
     gl.uniform1f(u.uFlash, P.flash); gl.uniform1f(u.uAmbient, P.ambient); gl.uniform1f(u.uFlashPow, P.flashPow);
     gl.uniform1f(u.uFlashFill, P.flashFill); gl.uniform1f(u.uFlashR, P.flashR); gl.uniform1f(u.uFlashCool, P.flashCool);
+    gl.uniform1f(u.uFlashNeutral, P.flashNeutral);
     gl.uniform2f(u.uFlashC, P.flashX, P.flashY);
   }
 
@@ -202,6 +203,8 @@ export class Engine {
     gl.uniform1f(u.uCanon, P.canon); gl.uniform1f(u.uSat, P.sat); gl.uniform1f(u.uVib, P.vib);
     gl.uniform1f(u.uContrast, P.contrast); gl.uniform1f(u.uBlacks, P.blacks); gl.uniform1f(u.uWhites, P.whites);
     gl.uniform1f(u.uGrain, P.grain);
+    gl.uniform1f(u.uHiCut, P.hiCut); gl.uniform1f(u.uFade, P.fade); gl.uniform1f(u.uSplit, P.split);
+    gl.uniform1f(u.uBronze, P.bronze); gl.uniform1f(u.uSheen, P.sheen);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 }

@@ -1,6 +1,6 @@
 // Offline support. Network first so updates show up immediately; the cache
 // only answers when the network can't.
-const CACHE = 'digi-v1';
+const CACHE = 'digi-v2';
 const SHELL = ['./', 'index.html', 'css/app.css', 'js/main.js', 'js/engine.js', 'js/shaders.js', 'js/looks.js',
   'js/camera.js', 'js/editor.js', 'js/roll.js', 'js/util.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
 

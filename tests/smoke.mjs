@@ -54,7 +54,7 @@ try {
   const shot = await page.evaluate(() => { const p = window.digi.roll.photos[0]; return { w: p.w, h: p.h, size: p.blob.size, type: p.blob.type, name: p.name }; });
   assert.equal(shot.type, 'image/jpeg');
   assert.ok(shot.size > 5000 && shot.w > 300, `captured photo looks wrong: ${JSON.stringify(shot)}`);
-  for (const look of ['Portrait', 'Y2K']) { await page.click(`#camLooks button:text-is("${look}")`); await page.waitForTimeout(250); }
+  for (const look of ['Coast', 'Y2K']) { await page.click(`#camLooks button:text-is("${look}")`); await page.waitForTimeout(250); }
   await page.click('#camAspect'); await page.click('#camZooms button:nth-child(2)'); await page.click('#camStamp');
   await page.waitForTimeout(400);
   await page.click('#camShutter');
@@ -93,7 +93,7 @@ try {
   const plain = await stats('#edCanvas');
   assert.ok(Math.abs(plain.mean - flashLook.mean) > 0.5 || Math.abs(plain.sd - flashLook.sd) > 0.5, 'the look should visibly change the photo');
   await page.click('#edReset');
-  for (const look of ['Golden', 'Dream', 'Night', 'Portrait']) {
+  for (const look of ['Sun', 'Coast', 'Golden', 'Dream', 'Night']) {
     await page.click(`#edLooks button:text-is("${look}")`);
     await page.waitForTimeout(250);
     await page.screenshot({ path: join(out, `5-convert-${look.toLowerCase()}.png`) });
