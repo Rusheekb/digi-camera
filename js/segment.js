@@ -4,42 +4,52 @@
 import { createNet } from './nn.js';
 
 const HERE = new URL('../model/', import.meta.url);
-const CACHE = 'digi-model-2';   // kept across app updates, also when offline: a changed network needs a new name
-const FILES = { people: 'people.bin', find: 'find.bin', face: 'face.bin' }, BYTES = 5.9e6;      // all together, for the progress
+const CACHE = 'digi-model-2';   // kept across app updates, also when offline
+// The networks and their sizes in bytes. A file of another size is damaged or
+// belongs to another version of the app: it is not used and not kept.
+export const FILES = { people: ['people.bin', 4280624], find: ['find.bin', 222100], face: ['face.bin', 1411720] };
 const EMPTY = 0.004;            // share of the frame below which there is nobody
-const STALL = 15000;            // ms without any data after which a download is given up
+const STALL = 15000;            // ms without any data for any of the files after which the download is given up
 
-async function fetchBytes(name, onProgress) {
+// The whole file, from this device if it is there. line: { signal, alive }.
+async function fetchBytes(name, size, line, onProgress) {
   const url = new URL(name, HERE).href;
-  let cache = null, res = null;
-  try { cache = await caches.open(CACHE); res = await cache.match(url); } catch { /* no cache in private windows */ }
-  const stop = new AbortController(); let timer = 0;
-  const alive = () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(), STALL); };
+  let cache = null;
   try {
-    alive();
-    if (!res) {
-      res = await fetch(url, { signal: stop.signal });
-      if (!res.ok) throw new Error(`${name}: ${res.status}`);
-      if (cache) cache.put(url, res.clone()).catch(() => {});
-    }
-    if (!res.body || !onProgress) return await res.arrayBuffer();
-    const parts = [], reader = res.body.getReader(); let got = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      alive(); parts.push(value); got += value.length; onProgress(got);
-    }
-    const out = new Uint8Array(got); let at = 0;
-    for (const p of parts) { out.set(p, at); at += p.length; }
+    cache = size ? await caches.open(CACHE) : null;
+    const kept = await (await cache?.match(url))?.arrayBuffer();
+    if (kept?.byteLength === size) { onProgress(size); return kept; }
+  } catch { /* no cache in private windows */ }
+  for (const how of ['no-cache', 'reload']) {      // ask the server whether the copy in the browser's memory is still right; if that goes wrong, leave it out
+    const res = await fetch(url, { signal: line.signal, cache: how });
+    if (!res.ok) throw new Error(`${name}: ${res.status}`);
+    let out;
+    if (res.body) {
+      const parts = [], reader = res.body.getReader(); let got = 0, at = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        line.alive(); parts.push(value); got += value.length; onProgress(got);
+      }
+      out = new Uint8Array(got); for (const p of parts) { out.set(p, at); at += p.length; }
+    } else out = new Uint8Array(await res.arrayBuffer());
+    if (size && out.length !== size) continue;
+    cache?.put(url, new Response(out)).catch(() => {});      // no room: it is downloaded again next time
     return out.buffer;
-  } finally { clearTimeout(timer); }
+  }
+  throw new Error(`${name}: not the right file`);
 }
 
 export async function loadNets(onProgress) {
-  const got = {}, part = (name) => (bytes) => { got[name] = bytes; onProgress?.(Math.min(1, Object.values(got).reduce((a, b) => a + b, 0) / BYTES)); };
-  const wasm = fetch(new URL('nn.wasm', HERE)).then((r) => { if (!r.ok) throw new Error(`nn.wasm: ${r.status}`); return r.arrayBuffer(); });      // belongs to nn.js: same version
-  const nets = await Promise.all(Object.entries(FILES).map(async ([name, file]) => { const bytes = await fetchBytes(file, part(name)); return [name, await createNet(await wasm, bytes)]; }));
-  return Object.fromEntries(nets);
+  const all = Object.values(FILES).reduce((sum, [, size]) => sum + size, 0), got = {}, stop = new AbortController(); let timer = 0;
+  const line = { signal: stop.signal, alive: () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(), STALL); } };
+  const part = (name) => (bytes) => { got[name] = bytes; onProgress?.(Math.min(1, Object.values(got).reduce((a, b) => a + b, 0) / all)); };
+  line.alive();
+  try {
+    const wasm = fetchBytes('nn.wasm', 0, line, () => {});      // belongs to nn.js: same version
+    const nets = await Promise.all(Object.entries(FILES).map(async ([name, [file, size]]) => { const bytes = await fetchBytes(file, size, line, part(name)); return [name, await createNet(await wasm, bytes)]; }));
+    return Object.fromEntries(nets);
+  } finally { clearTimeout(timer); }
 }
 
 // Area-average (or, when enlarging, bilinear) copy of a part of an RGBA picture.

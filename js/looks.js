@@ -9,7 +9,7 @@ export const BASE = {
   form: 1,         // the same for cheekbones, nose, shoulders: how far they are brought to a normal height
   mould: 1,        // on faces whose shape is known: how much of the present light is replaced by that of the flash
   punchy: 0,       // extra flash on top of that, in logit units
-  drop: 1.0,       // under-exposure of the background (1 = as usual for this kind of scene)
+  drop: 1.1,       // under-exposure of the background (1 = as usual for this kind of scene)
   black: 0,        // how far the background falls to black instead
   spill: 0.7,      // share of the flash that still reaches things near the person
   ev: 0,           // overall exposure
@@ -42,11 +42,11 @@ export const LOOKS = [
   { id: 'sunset', name: 'Sunset', hint: 'Flash at golden hour, sky kept rich',
     p: { drop: 1.35, dusk: 1, keepWarm: 0.45, keepCool: 0.6, punchy: 0.15, vib: 0.35, deep: 0.9, tan: 0.6, shine: 0.7, mould: 1.1, contrast: 0.22 } },
   { id: 'day', name: 'Day', hint: 'Fill flash in daylight: bright, crisp, clear colours',
-    p: { drop: 0.3, evLook: 0.125, vib: 0.35, deep: 0.9, contrast: 0.12, clarity: 0.24 } },
+    p: { drop: 0.35, evLook: 0.11, punchy: 0.15, vib: 0.35, deep: 0.9, contrast: 0.12, clarity: 0.24 } },
   { id: 'soft', name: 'Soft', hint: 'Glowing skin, gentle contrast, a little bloom',
-    p: { drop: 0.5, evLook: 0.10, glow: 0.7, smooth: 0.7, contrast: 0.08, clarity: 0.04, sharp: 0.2, shine: 0.4, punch: 0.6, tan: 0.4 } },
+    p: { drop: 0.6, evLook: 0.06, glow: 0.7, smooth: 0.65, contrast: 0.12, clarity: 0.04, sharp: 0.2, shine: 0.4, punch: 0.9, tan: 0.45 } },
   { id: 'clean', name: 'Clean', hint: 'Only the edit, no added flash. For photos taken with flash',
-    p: { flash: 0, drop: 0, shine: 0.25 } },
+    p: { flash: 0, drop: 0, shine: 0.2, smooth: 0.2, tan: 0.45 } },
 ];
 
 // Sliders in the editor. fmt shows the value the way a camera would.

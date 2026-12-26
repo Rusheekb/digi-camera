@@ -317,8 +317,9 @@ export function noiseOf(src, w, h, spots = []) {
     (k < 48 ? everywhere : skin).push(Math.max(laplace(g, S), laplace(half, S / 2)));
   });
   const quiet = (list, q) => (list.length < 3 ? 0 : Math.min(list.sort((a, b) => a - b)[Math.floor(list.length * q)], 0.08));
+  // Skin varies because it is skin: it is never much noisier than the rest.
   const all = quiet(everywhere, 0.12);
-  return [all, Math.max(all, quiet(skin, 0.25))];
+  return [all, Math.min(Math.max(all, quiet(skin, 0.25)), 1.4 * all + 0.0015)];
 }
 
 /**

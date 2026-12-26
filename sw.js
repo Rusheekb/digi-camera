@@ -7,7 +7,7 @@ const SHELL = ['index.html', 'css/app.css', 'js/main.js', 'js/engine.js', 'js/sh
   'js/worker.js', 'js/segment.js', 'js/faces.js', 'js/nn.js', 'js/camera.js', 'js/editor.js', 'js/roll.js', 'js/util.js', 'model/nn.wasm',
   'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
 const STATE = 'digi-state';      // which of the caches is in use, and which one is next
-const MODEL = 'digi-model-2';    // filled by js/segment.js
+const MODEL = 'digi-model-2';    // filled and checked by js/segment.js
 
 let state = null;
 async function load() { return (state ||= (await (await (await caches.open(STATE)).match('state'))?.json()) || {}); }
@@ -32,14 +32,21 @@ async function lookOnce() {
     const again = await Promise.all(SHELL.map(get));
     if (!files.every((f, i) => same(f.body, again[i].body))) return;
   }
-  const name = `digi-app-${Date.now()}`, cache = await caches.open(name);
+  const name = `digi-app-${Date.now()}`, as = state.now ? 'next' : 'now', old = state.next;
   // "no-cache" here means: always ask this service worker. Otherwise browsers
   // take scripts of the previous version from their memory after an update.
-  await Promise.all(files.map((f) => cache.put(f.url, new Response(f.body, { headers: { 'content-type': f.type, 'cache-control': 'no-cache' } }))));
-  const old = state.next;
-  state[state.now ? 'next' : 'now'] = name;
-  await save();
-  if (old) await caches.delete(old);
+  try {
+    const cache = await caches.open(name);
+    await Promise.all(files.map((f) => cache.put(f.url, new Response(f.body, { headers: { 'content-type': f.type, 'cache-control': 'no-cache' } }))));
+    state[as] = name;
+    await save();
+  } catch (e) {      // storage is full: leave nothing behind
+    if (state[as] === name) delete state[as];
+    if (old && old !== state.now) state.next = old;
+    await caches.delete(name);
+    throw e;
+  }
+  if (old && old !== state.now) await caches.delete(old);
   if (state.next) for (const c of await self.clients.matchAll({ type: 'window', includeUncontrolled: true })) c.postMessage('new version');
 }
 
@@ -51,12 +58,12 @@ self.addEventListener('activate', (e) => e.waitUntil((async () => {
 })()));
 
 async function answer(req, page) {
-  const s = await load();
-  if (page && s.next) {      // only here, so that a page and all its parts have the same version
-    const old = s.now; s.now = s.next; delete s.next;
-    await save(); await caches.delete(old);
+  await load();
+  if (page && state.next) {      // only here, so that a page and all its parts have the same version
+    const was = state; state = { now: was.next };
+    try { await save(); await caches.delete(was.now); } catch { state = was; }      // storage is full: the version that works goes on
   }
-  const hit = s.now && (await (await caches.open(s.now)).match(page ? 'index.html' : req, { ignoreSearch: true }));
+  const hit = state.now && (await (await caches.open(state.now)).match(page ? 'index.html' : req, { ignoreSearch: true }));
   return hit || fetch(req);
 }
 

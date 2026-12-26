@@ -58,7 +58,7 @@ if (app.engine) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
     // A new version has arrived. If nothing has been done here yet, start it now; otherwise it is there next time.
     let used = false;
-    for (const type of ['pointerdown', 'keydown']) addEventListener(type, () => { used = true; }, { capture: true, once: true });
+    for (const type of ['pointerdown', 'keydown', 'dragenter', 'drop', 'paste']) addEventListener(type, () => { used = true; }, { capture: true, once: true });
     navigator.serviceWorker.addEventListener('message', ({ data }) => {
       if (data !== 'new version' || used || performance.now() > 60000) return;
       try { if (Date.now() - Number(sessionStorage.renewed || 0) < 60000) return; sessionStorage.renewed = Date.now(); } catch { return; }

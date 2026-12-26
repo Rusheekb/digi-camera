@@ -76,7 +76,26 @@ try {
   });
   assert.ok(steps.most < 1.6, `the sky should move by ${steps.mean.toFixed(2)} at a time, but moves by ${steps.most.toFixed(2)} at once`);
 
+  // A burnt-out sky stays white right up to the person: no dark dots in it.
+  const dots = await page.evaluate(async () => {
+    const r = await shoot((u, v) => { const c = person(u, v); return c === 3 ? [190, 140, 115] : c === 1 ? [40, 30, 28] : c ? [60, 60, 80] : [255, 255, 255]; }, person, 'night', {}, { w: 600, h: 800 });
+    const strip = []; for (let y = 430; y < 760; y++) for (let x = 60; x < 112; x++) strip.push(lum(r.after, y * r.w + x));      // beside the clothes, which start at 120
+    const mid = [...strip].sort((a, b) => a - b)[strip.length >> 1]; return strip.filter((v) => Math.abs(v - mid) > 30).length / strip.length;
+  });
+  assert.ok(dots < 0.001, `${(100 * dots).toFixed(1)}% of a white sky has turned dark`);
+
+  // What stands before a burnt-out sky gets a little darker, not black.
+  const street = await page.evaluate(async () => {
+    const res = [];
+    for (const look of ['g7x', 'night', 'sunset', 'day', 'soft']) {
+      const r = await shoot((u, v) => { const c = person(u, v); return c === 3 ? [200, 150, 125] : c ? [60, 60, 80] : v > 0.8 ? [150, 150, 150] : [255, 255, 255]; }, person, look, {}, { place: { indoors: 0, night: 0, golden: 0, day: 1 } });
+      let s = 0; for (let y = 340; y < 390; y++) for (let x = 8; x < 40; x++) s += lum(r.after, y * r.w + x); res.push({ look, now: s / (50 * 32) });
+    }
+    return res;
+  });
+  for (const o of street) assert.ok(o.now > 75, `${o.look}: a grey street of 150 under a white sky turns into ${o.now.toFixed(0)}`);
+
   assert.deepEqual(errors, [], 'no console errors');
-  console.log(`render test passed (strength 0: ${still.toFixed(2)}, blots: ${blots.toFixed(1)}, steps: ${steps.most.toFixed(2)} / ${steps.mean.toFixed(2)})`);
+  console.log(`render test passed (strength 0: ${still.toFixed(2)}, blots: ${blots.toFixed(1)}, steps: ${steps.most.toFixed(2)} / ${steps.mean.toFixed(2)}, dots: ${(100 * dots).toFixed(2)}%, street: ${street.map((o) => o.now.toFixed(0)).join(' ')})`);
 } catch (e) { failed = true; console.error(e); } finally { await app.close(); }
 process.exit(failed ? 1 : 0);

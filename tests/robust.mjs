@@ -284,6 +284,38 @@ test('an update arrives whole or not at all', async () => {
   await ctx.close(); server.close();
 });
 
+test('full storage locks nobody out, not even with an update waiting', async () => {
+  const { page, ctx, errors } = await app.open({ path: '#roll' }), cdp = await ctx.newCDPSession(page);
+  const stored = () => page.evaluate(async () => ({ ...(await (await (await caches.open('digi-state')).match('state'))?.json()), all: (await caches.keys()).filter((k) => /^digi-app/.test(k)) }));
+  await page.evaluate(() => navigator.serviceWorker.ready); await page.waitForFunction(() => window.digi.reader.state === 'ready', null, { timeout: 20000 });
+  const { now } = await stored(), next = 'digi-app-1';      // a second version, ready to be used
+  await page.evaluate(async ([now, next]) => {
+    const from = await caches.open(now), to = await caches.open(next); for (const r of await from.keys()) await to.put(r, await from.match(r));
+    await (await caches.open('digi-state')).put('state', new Response(JSON.stringify({ now, next })));
+  }, [now, next]);
+  const stopWorker = async () => { const c = await app.browser.newBrowserCDPSession(), { targetInfos } = await c.send('Target.getTargets'); for (const t of targetInfos) if (t.type === 'service_worker') await c.send('Target.closeTarget', { targetId: t.targetId }).catch(() => {}); await page.waitForTimeout(400); };
+  const { usage } = await page.evaluate(() => navigator.storage.estimate());
+  await cdp.send('Storage.overrideQuotaForOrigin', { origin: new URL(app.url).origin, quotaSize: Math.max(1, usage - 1000) });
+  for (let i = 0; i < 2; i++) { await stopWorker(); await page.reload(); await page.waitForFunction(() => window.digi, null, { timeout: 15000 }); }
+  await cdp.send('Storage.overrideQuotaForOrigin', { origin: new URL(app.url).origin });
+  await stopWorker(); await page.reload(); await page.waitForFunction(() => window.digi, null, { timeout: 15000 });
+  assert.equal((await stored()).now, next, 'with room again, the update is used'); assert.deepEqual((await stored()).all, [next]);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test('a network that is damaged or from another version is fetched again', async () => {
+  let n = 0;
+  const { page, ctx } = await app.open({ path: '#roll', before: (page, ctx) => ctx.route('**/model/find.bin', async (route) => { const res = await route.fetch(), body = await res.body(); await route.fulfill({ response: res, body: n++ ? body : body.subarray(0, body.length - 64) }); }) });
+  const sizes = () => page.evaluate(async () => { const c = await caches.open('digi-model-2'), out = {}; for (const r of await c.keys()) out[r.url.split('/').pop()] = (await (await c.match(r)).arrayBuffer()).byteLength; return out; });
+  await page.waitForFunction(() => window.digi.reader.state === 'ready', null, { timeout: 20000 }); await page.waitForTimeout(300);
+  const right = await sizes(); assert.equal(right['find.bin'], 222100); assert.equal(Object.keys(right).length, 3);
+  await page.evaluate(async () => { const c = await caches.open('digi-model-2'), r = (await c.keys()).find((r) => /people/.test(r.url)); await c.put(r, new Response(new Uint8Array(1000))); });
+  await page.reload(); await page.waitForFunction(() => window.digi?.reader.state === 'ready', null, { timeout: 20000 }); await page.waitForTimeout(300);
+  assert.deepEqual(await sizes(), right);
+  await ctx.close();
+});
+
 test('works offline and on a connection that hangs, next to other apps', async () => {
   const { page, ctx } = await app.open({ path: '#roll' });
   await page.evaluate(() => caches.open('someone-elses'));

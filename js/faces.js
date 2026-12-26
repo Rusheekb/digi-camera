@@ -5,6 +5,7 @@
 const SURE = -0.85;          // raw score of the finder that is worth a closer look (30%)
 const REAL = 0.5;            // raw score of the second network: is this a face at all?
 const MOST = 8;              // faces per photo
+const LIN = Float32Array.from({ length: 256 }, (_, i) => { const c = i / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
 
 // Half-size copies of a picture, so that a crop of any size can be read quickly.
 function pyramid(rgba, w, h) {
@@ -55,12 +56,12 @@ function overlap(a, b, both = false) {
 
 // 478 points (x, y in pixels of the picture, z in the same unit, smaller is nearer).
 function points(net, levels, box) {
-  const out = net.run(crop(levels, box, 256)), P = new Float32Array(478 * 3), k = box.size / 256, c = Math.cos(box.angle) * k, s = Math.sin(box.angle) * k;
+  const px = crop(levels, box, 256), out = net.run(px), P = new Float32Array(478 * 3), k = box.size / 256, c = Math.cos(box.angle) * k, s = Math.sin(box.angle) * k;
   for (let i = 0; i < 478; i++) {
     const a = out[1 + i * 3] - 128, b = out[2 + i * 3] - 128;
     P[i * 3] = box.x + a * c - b * s; P[i * 3 + 1] = box.y + a * s + b * c; P[i * 3 + 2] = out[3 + i * 3] * k;
   }
-  return { score: out[0], P };
+  return { score: out[0], P, px, at: out.slice(1, 1 + 478 * 3) };
 }
 
 // The square to look at next: around the points, turned so that the eyes are level.
@@ -80,8 +81,8 @@ function steps(n, size) {
 /**
  * nets: { find, face } from segment.js. hints: places where there may be a face,
  * { x, y, size } in pixels (skin found by the people finder); small faces are
- * only seen there. Returns the faces, biggest first, as arrays of 478 x (x, y, z)
- * in fractions of the frame width and height (z: of the width).
+ * only seen there. Returns the faces, biggest first: P, 478 x (x, y, z) in
+ * fractions of the frame width and height (z: of the width), and signsOf() each.
  */
 export function findFaces({ find, face }, rgba, w, h, hints = [], { quick = false } = {}) {
   const levels = pyramid(rgba, w, h), found = [], tried = [], list = [];
@@ -99,10 +100,10 @@ export function findFaces({ find, face }, rgba, w, h, hints = [], { quick = fals
     let p = points(face, levels, { x: f.x, y: f.y, size: Math.max(f.w, f.h) * 1.5, angle: f.angle });
     if (p.score > -3) p = points(face, levels, around(p.P));
     const box = around(p.P);
-    if (p.score > REAL && !list.some((e) => overlap(e.box, box) > 0.5)) list.push({ box, score: p.score, P: p.P });
+    if (p.score > REAL && !list.some((e) => overlap(e.box, box) > 0.5)) list.push({ box, score: p.score, P: p.P, signs: signsOf(p.px, p.at) });
   }
   list.sort((a, b) => b.box.size - a.box.size);
-  return list.map(({ P, score }) => { for (let i = 0; i < P.length; i += 3) { P[i] /= w; P[i + 1] /= h; P[i + 2] /= w; } return { P, score }; });
+  return list.map(({ P, score, signs }) => { for (let i = 0; i < P.length; i += 3) { P[i] /= w; P[i + 1] /= h; P[i + 2] /= w; } return { P, score, signs }; });
 }
 
 // ── the light on a face ────────────────────────────────────────────────────
@@ -112,6 +113,50 @@ const LIPS = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 
 const MOUTH = [78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308, 415, 310, 311, 312, 13, 82, 81, 80, 191];
 const EYES = [[374, 380, 381, 382, 362, 398, 384, 385, 386, 387, 388, 466, 263, 249, 390, 373], [154, 155, 133, 173, 157, 158, 159, 160, 161, 246, 33, 7, 163, 144, 145, 153]];
 const BROWS = [[276, 283, 282, 295, 285, 336, 296, 334, 293, 300], [46, 53, 52, 65, 55, 107, 66, 105, 63, 70]];
+
+const OVAL = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109];
+
+// Signs of how deep the skin of a face is. They compare it with eyes, brows, teeth
+// and lips, and so say the same in good and in poor light: lips are redder than
+// light skin but hardly redder than deep skin, and shine stands out far more on
+// deep skin. rgba: the face as 256 x 256 pixels, q: its points in there. Weighed in scene.js.
+export function signsOf(rgba, q) {
+  const N = 256, OUT = 1, EYE = 2, BROW = 4, LIP = 8, FACE = 16, TEETH = 32, NEAR = 64, m = new Uint8Array(N * N);
+  const fill = (ids, grow, bit, wider = 0) => {      // every pixel whose centre is inside the outline
+    let cx = 0, cy = 0; for (const i of ids) { cx += q[i * 3] / ids.length; cy += q[i * 3 + 1] / ids.length; }
+    const X = ids.map((i) => { const d = q[i * 3] - cx; return cx + d * grow + Math.sign(d) * wider; }), Y = ids.map((i) => { const d = q[i * 3 + 1] - cy; return cy + d * grow + Math.sign(d) * wider; });
+    for (let y = Math.max(0, Math.floor(Math.min(...Y))); y < Math.min(N, Math.max(...Y)); y++) {
+      const c = []; for (let i = 0, j = ids.length - 1; i < ids.length; j = i++) if ((Y[i] > y + 0.5) !== (Y[j] > y + 0.5)) c.push(X[i] + (X[j] - X[i]) * (y + 0.5 - Y[i]) / (Y[j] - Y[i]));
+      c.sort((a, b) => a - b);
+      for (let k = 0; k + 1 < c.length; k += 2) for (let x = Math.max(0, Math.ceil(c[k] - 0.5)); x < Math.min(N, c[k + 1] - 0.5); x++) m[y * N + x] |= bit;
+    }
+  };
+  fill(OVAL, 0.97, FACE); fill(LIPS, 1.2, OUT); fill(LIPS, 0.95, LIP); fill(MOUTH, 0.95, TEETH);
+  for (const e of EYES) { fill(e, 1.9, OUT); fill(e, 1, EYE); fill(e, 1, NEAR, 12); }
+  for (const e of BROWS) { fill(e, 1.3, OUT); fill(e, 0.9, BROW); }
+  const L = new Float32Array(N * N), A = new Float32Array(N * N), B = new Float32Array(N * N), skin = [], eye = [], brow = [], lip = [], teeth = [], near = []; let sx = 0, sy = 0, sl = 0;
+  for (let i = 0; i < N * N; i++) {
+    const k = m[i]; if (!k || rgba[i * 4] + rgba[i * 4 + 1] + rgba[i * 4 + 2] === 0) continue;
+    const r = LIN[rgba[i * 4]], g = LIN[rgba[i * 4 + 1]], b = LIN[rgba[i * 4 + 2]];
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b), a = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b), s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    const e = 0.2104542553 * l + 0.7936177850 * a - 0.0040720468 * s;
+    L[i] = Math.log(Math.max(e, 0.03)); A[i] = (1.9779984951 * l - 2.4285922050 * a + 0.4505937099 * s) / Math.max(e, 0.01); B[i] = (0.0259040371 * l + 0.7827717662 * a - 0.8086757660 * s) / Math.max(e, 0.01);
+    if ((k & FACE) && !(k & OUT) && e > 0.02) { if (k & NEAR) near.push(L[i]); if (i % 3 === 0) { skin.push(i); sx += i % N; sy += i >> 8; sl += L[i]; } }
+    if (k & EYE) eye.push(i); if (k & BROW) brow.push(L[i]); if ((k & LIP) && !(k & TEETH)) lip.push(i); if (k & TEETH) teeth.push(L[i]);
+  }
+  const n = skin.length; if (n < 70 || eye.length < 20) return null;
+  const at = (list, p) => { const s = Float32Array.from(list).sort(); return s[Math.min(s.length - 1, Math.round(p * (s.length - 1)))]; };
+  const tint = (list) => [at(list.map((i) => A[i]), 0.5), at(list.map((i) => B[i]), 0.5)];
+  // Light usually falls off across a face. Take that slope out first.
+  sx /= n; sy /= n; sl /= n; let xx = 1e-6, xy = 0, yy = 1e-6, xl = 0, yl = 0;
+  for (const i of skin) { const x = i % N - sx, y = (i >> 8) - sy, l = L[i] - sl; xx += x * x; xy += x * y; yy += y * y; xl += x * l; yl += y * l; }
+  const det = Math.max(xx * yy - xy * xy, 1e-6), gx = (yy * xl - xy * yl) / det, gy = (xx * yl - xy * xl) / det, rest = skin.map((i) => L[i] - sl - gx * (i % N - sx) - gy * ((i >> 8) - sy));
+  const r25 = at(rest, 0.25), r75 = at(rest, 0.75), base = at(skin.map((i) => L[i]), 0.5), mid = tint(skin.filter((_, k) => rest[k] > r25 && rest[k] < r75));
+  const inEye = eye.map((i) => L[i]), white = at(inEye, 0.8), beside = near.length > 50 ? at(near, 0.5) : base, lips = lip.length > 20 ? tint(lip) : null;
+  const open = at(inEye, 0.9) > beside - 0.3;      // no closed eyes, no sunglasses. What cannot be seen is null.
+  return [open ? beside - at(inEye, 0.08) : null, brow.length > 20 ? beside - at(brow, 0.25) : null, Math.hypot(...mid), ...mid, open ? tint(eye.filter((i) => L[i] >= white))[0] : null,
+    lips && at(lip.map((i) => L[i]), 0.5) - base, lips && lips[0] - mid[0], lips && lips[1] - mid[1], teeth.length > 60 ? at(teeth, 0.85) - base : null];
+}
 
 // How bright skin is under a flash next to the lens, by the direction it looks
 // in, as ln(brightness) against the middle tone of the face. Measured on 173
@@ -151,7 +196,7 @@ export function shapeOf({ P }, w, h) {
   const size = Math.sqrt((x1 - x0) * (y1 - y0)), pad = Math.ceil(0.14 * size) + 2;
   const bx = Math.max(0, Math.floor(x0) - pad), by = Math.max(0, Math.floor(y0) - pad), bw = Math.min(w, Math.ceil(x1) + pad) - bx, bh = Math.min(h, Math.ceil(y1) + pad) - by;
   if (bw < 4 || bh < 4) return null;
-  const inside = new Float32Array(bw * bh), D = new Float32Array(bw * bh * 3), near = new Float32Array(bw * bh).fill(1e9), lips = new Float32Array(bw * bh), features = new Float32Array(bw * bh);
+  const inside = new Float32Array(bw * bh), D = new Float32Array(bw * bh * 3), near = new Float32Array(bw * bh).fill(1e9), lips = new Float32Array(bw * bh), mouth = new Float32Array(bw * bh), features = new Float32Array(bw * bh);
   for (let t = 0; t < MESH.length; t += 3) {
     const a = MESH[t], b = MESH[t + 1], c = MESH[t + 2], ax = X[a] - bx, ay = Y[a] - by, det = (X[b] - X[a]) * (Y[c] - Y[a]) - (X[c] - X[a]) * (Y[b] - Y[a]); if (Math.abs(det) < 1e-6) continue;
     const u0 = Math.max(0, Math.floor(Math.min(X[a], X[b], X[c]) - bx)), u1 = Math.min(bw - 1, Math.ceil(Math.max(X[a], X[b], X[c]) - bx)), v0 = Math.max(0, Math.floor(Math.min(Y[a], Y[b], Y[c]) - by)), v1 = Math.min(bh - 1, Math.ceil(Math.max(Y[a], Y[b], Y[c]) - by));
@@ -166,9 +211,10 @@ export function shapeOf({ P }, w, h) {
   }
   const ring = (at, grow = 1) => { let cx = 0, cy = 0; for (const i of at) { cx += X[i] / at.length; cy += Y[i] / at.length; } return at.flatMap((i) => [cx + (X[i] - cx) * grow - bx, cy + (Y[i] - cy) * grow - by]); };
   polygon(ring(LIPS, 1.02), bw, bh, (i, k) => { lips[i] = k; }); polygon(ring(MOUTH), bw, bh, (i, k) => { lips[i] = Math.max(0, lips[i] - k); });
+  polygon(ring(MOUTH, 1.12), bw, bh, (i, k) => { mouth[i] = k; });
   const mark = (i, k) => { features[i] = Math.max(features[i], k); };
   polygon(ring(LIPS, 1.2), bw, bh, mark); for (const e of EYES) polygon(ring(e, 1.9), bw, bh, mark); for (const e of BROWS) polygon(ring(e, 1.3), bw, bh, mark);
-  return { x: bx, y: by, w: bw, h: bh, size, inside, D, lips, features };
+  return { x: bx, y: by, w: bw, h: bh, size, inside, D, lips, mouth, features };
 }
 
 /**
