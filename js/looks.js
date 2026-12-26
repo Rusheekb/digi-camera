@@ -10,8 +10,9 @@ export const BASE = {
   drop: 1.0,       // under-exposure of the background (1 = as usual for this kind of scene)
   spill: 0.7,      // share of the flash that still reaches things near the person
   ev: 0,           // overall exposure
+  evLook: 0,       // ... and what a look adds of its own
   wb: 0.85,        // neutral whites: how much of a colour cast is removed
-  keepWarm: 0.28,  // ... except this share of warm light in the background (lamps, sunset)
+  keepWarm: 0.40,  // ... except this share of warm light in the background (lamps, sunset)
   keepCool: 0.25,  // ... and of cool light (dusk)
   warm: 0,         // manual warmth
   tan: 0.5,        // depth of skin colour
@@ -33,13 +34,13 @@ export const BASE = {
 export const LOOKS = [
   { id: 'g7x', name: 'G7X', hint: 'Clean flash on you, everything else a step darker', p: {} },
   { id: 'night', name: 'Night', hint: 'Hard flash: the background falls to black',
-    p: { drop: 1.8, spill: 0.55, shine: 0.9, form: 1.0, round: 0.8, contrast: 0.24, keepWarm: 0.25, wb: 0.95 } },
+    p: { drop: 1.8, spill: 0.55, shine: 0.9, form: 1.0, round: 0.8, contrast: 0.24, keepWarm: 0.35, wb: 0.95 } },
   { id: 'sunset', name: 'Sunset', hint: 'Flash at golden hour, sky kept rich',
     p: { drop: 1.3, keepWarm: 1.0, keepCool: 0.8, vib: 0.55, deep: 0.8, tan: 0.7, shine: 0.6, contrast: 0.22 } },
   { id: 'day', name: 'Day', hint: 'Fill flash in daylight: bright, crisp, clear colours',
-    p: { drop: 0.3, ev: 0.10, vib: 0.35, deep: 0.9, contrast: 0.12, clarity: 0.24 } },
+    p: { drop: 0.3, evLook: 0.125, vib: 0.35, deep: 0.9, contrast: 0.12, clarity: 0.24 } },
   { id: 'soft', name: 'Soft', hint: 'Glowing skin, gentle contrast, a little bloom',
-    p: { drop: 0.5, ev: 0.08, glow: 0.38, smooth: 0.75, contrast: 0.08, clarity: 0.05, sharp: 0.22, shine: 0.35, punch: 0.7, tan: 0.4 } },
+    p: { drop: 0.5, evLook: 0.10, glow: 0.38, smooth: 0.75, contrast: 0.08, clarity: 0.05, sharp: 0.22, shine: 0.35, punch: 0.7, tan: 0.4 } },
   { id: 'clean', name: 'Clean', hint: 'Only the edit, no added flash. For photos taken with flash',
     p: { flash: 0, drop: 0, shine: 0.25 } },
 ];

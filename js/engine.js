@@ -40,7 +40,7 @@ export class Engine {
     this.srcLong = 1;
     this.targets = {};
     this.maps = {};
-    for (const name of ['person', 'skinMap', 'light', 'marks']) this.maps[name] = this.texture();
+    for (const name of ['person', 'skinMap', 'light', 'marks', 'tint']) this.maps[name] = this.texture();
     this.scene = null;
     gl.disable(gl.BLEND);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -120,8 +120,10 @@ export class Engine {
     if (scene.hasPerson) { put('person', scene.person, scene.w, scene.h); put('skinMap', scene.skinMap, scene.w, scene.h); }
     else { put('person', none, 1, 1); put('skinMap', none, 1, 1); }
     put('light', scene.light, scene.lightW, scene.lightH);
-    gl.bindTexture(gl.TEXTURE_2D, this.maps.marks);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, scene.lightW, scene.lightH, 0, gl.RGBA, gl.UNSIGNED_BYTE, scene.marks);
+    for (const name of ['marks', 'tint']) {
+      gl.bindTexture(gl.TEXTURE_2D, this.maps[name]);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, scene.lightW, scene.lightH, 0, gl.RGBA, gl.UNSIGNED_BYTE, scene[name]);
+    }
     this.scene = scene;
   }
 
@@ -198,7 +200,7 @@ export class Engine {
       this.bind(p, 'uPerson', 1, this.maps.person);
       this.bind(p, 'uSkinMap', 2, this.maps.skinMap);
       this.bind(p, 'uLight', 3, this.maps.light);
-      this.bind(p, 'uMarks', 6, this.maps.marks);
+      this.bind(p, 'uMarks', 6, this.maps.marks); this.bind(p, 'uTint', 7, this.maps.tint);
       this.set(p, common); this.set(p, values);
     };
 
@@ -213,7 +215,7 @@ export class Engine {
     gl.generateMipmap(gl.TEXTURE_2D);
 
     const light = {
-      uWbS: V.wbS, uWbB: V.wbB, uLift: V.lift, uLess: V.less, uFlat: V.flat, uRound: V.round, uDome: V.dome, uForm: V.form, uSheen: V.shine, uDrop: V.drop, uSpill: V.spill, uEv: V.ev,
+      uWbS: V.wbS, uWbB: V.wbB, uTinted: V.tinted, uDeepSkin: V.deepSkin, uLift: V.lift, uLess: V.less, uFlat: V.flat, uRound: V.round, uDome: V.dome, uForm: V.form, uSheen: V.shine, uDrop: V.drop, uSpill: V.spill, uEv: V.ev,
     };
 
     // 2. glow (soft look only)

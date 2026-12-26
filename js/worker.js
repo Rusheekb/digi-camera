@@ -26,7 +26,7 @@ onmessage = async ({ data }) => {
   try {
     if (type === 'load') { await load(); postMessage({ id, ok: true }); return; }
     const scene = read(data);
-    const move = ['person', 'skinMap', 'light', 'marks', 'probe'].map((k) => scene[k]?.buffer).filter(Boolean);
+    const move = ['person', 'skinMap', 'light', 'marks', 'tint', 'probe'].map((k) => scene[k]?.buffer).filter(Boolean);
     postMessage({ id, ok: true, scene }, move);
   } catch (e) { postMessage({ id, error: String(e?.message || e) }); }
 };
