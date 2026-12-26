@@ -360,17 +360,24 @@ function estimateCast(L, a, b, weight, skin) {
 // flash never reaches it, and when it is blue it is meant to be blue, so it
 // must not count as evidence for a colour cast.
 function findSky(L, a, b, P, w, h) {
-  const n = w * h, seen = new Uint8Array(n), stack = new Int32Array(n); let top = 0, u = 0, v = 0, count = 0;
-  const ok = (i) => !seen[i] && P[i] < 0.3 && L[i] > 0.35 && !(b[i] > 0.05 * L[i] && a[i] < -0.35 * b[i]);      // green is grass or leaves
-  for (let x = 0; x < w; x++) if (ok(x)) { seen[x] = 1; stack[top++] = x; }
-  while (top) {
-    const i = stack[--top], x = i % w; count++; u += a[i] / L[i]; v += b[i] / L[i];
-    for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) {
-      if (j < 0 || j >= n || !ok(j)) continue;
-      if (Math.abs(L[i] - L[j]) + Math.abs(a[i] - a[j]) + Math.abs(b[i] - b[j]) < 0.025) { seen[j] = 1; stack[top++] = j; }
+  const n = w * h, seen = new Uint8Array(n), stack = new Int32Array(n), dim = []; let top = 0, u = 0, v = 0, count = 0, ends = 0;
+  const flood = (from, dark) => {
+    const add = (i) => { if (!seen[i] && P[i] < 0.3 && L[i] > dark && !(b[i] > 0.05 * L[i] && a[i] < -0.35 * b[i])) { seen[i] = 1; stack[top++] = i; } };      // green is grass or leaves
+    for (const i of from) add(i);
+    while (top) {
+      const i = stack[--top], x = i % w; count++; u += a[i] / L[i]; v += b[i] / L[i];
+      for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) {
+        if (j < 0 || j >= n || seen[j] || P[j] >= 0.3) continue;
+        if (Math.abs(L[i] - L[j]) + Math.abs(a[i] - a[j]) + Math.abs(b[i] - b[j]) < 0.025) { add(j); if (L[j] <= dark) dim.push(j); }
+        if (!seen[j]) ends++;
+      }
     }
-  }
-  return count > 0.03 * n ? { mask: seen, share: count / n, blue: v / count < -0.010 } : null;
+  };
+  flood(Array.from({ length: w }, (_, x) => x), 0.35);
+  if (count <= 0.03 * n) return null;
+  const sky = { mask: seen, blue: v / count < -0.010 };
+  if (dim.length > 0.2 * ends) flood(dim.slice(), 0.15);      // haze or an evening sky that only gets darker there, without an edge, goes on
+  return sky;
 }
 
 // Lamps, candles, signs, the sun: small spots that clip and are much brighter

@@ -11,7 +11,7 @@ try {
     const [{ analyse, CLASSES }, { lookParams }, { Engine }] = await Promise.all(['scene', 'looks', 'engine'].map((f) => import(`/js/${f}.js`)));
     const engine = new Engine();
     // draw(x, y) in 0..1 gives a colour; classes(x, y) says what is there: 0 background, 1 hair, 2 body, 3 face, 4 clothes, or a mixture [[class, share], ...].
-    window.shoot = async (draw, classes, look, over = {}, { w = 300, h = 400, place = null } = {}) => {
+    window.shoot = async (draw, classes, look, over = {}, { w = 300, h = 400, place = null, known = false } = {}) => {
       const c = document.createElement('canvas'); c.width = w; c.height = h;
       const g = c.getContext('2d'), im = g.createImageData(w, h), data = new Uint8Array(w * h * CLASSES);
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -20,6 +20,7 @@ try {
       }
       g.putImageData(im, 0, 0);
       const scene = analyse(im.data, w, h, { seg: { w, h, data, box: { x: 0, y: 0, w: 1, h: 1 } }, place });
+      if (known) scene.face = Uint8Array.from({ length: w * h * 4 }, (_, i) => [128, data[(i >> 2) * CLASSES + 3], 128, 0][i % 4]);      // as if the shape of the face were known
       const out = await engine.develop(c, w, h, scene, { ...lookParams(look), ...over, seed: 1 }, w, h, {});
       return { before: im.data, after: out.getContext('2d').getImageData(0, 0, w, h).data, w, h, lift: engine.plan.lift };
     };
@@ -82,6 +83,14 @@ try {
   });
   assert.ok(steps.most < 1.6, `the sky should move by ${steps.mean.toFixed(2)} at a time, but moves by ${steps.most.toFixed(2)} at once`);
 
+  // Haze that only gets darker towards the ground has no border: nothing gets brighter on the way down.
+  const haze = await page.evaluate(async () => {
+    const r = await shoot((u, v) => { const c = person(u, v); return c === 3 ? [200, 150, 125] : c ? [60, 60, 70] : [200, 204, 210].map((x) => x * (1 - 0.86 * v)); }, person, 'g7x', {}, { place: { indoors: 0, night: 0, golden: 0, day: 1 } });
+    const line = []; for (let y = 10; y < 390; y++) { let s = 0; for (let x = 5; x < 45; x++) s += lum(r.after, y * r.w + x); line.push(s / 40); }
+    return Math.max(...line.slice(8).map((v, i) => v - line[i]));
+  });
+  assert.ok(haze < 1, `haze that gets darker towards the ground gets brighter by ${haze.toFixed(1)} somewhere`);
+
   // Strong colours, more than the screen can show once they get light: where blue
   // light on a wall or a blue dress gets brighter, no line in it gets darker.
   const edges = await page.evaluate(async () => {
@@ -105,6 +114,13 @@ try {
     return res;
   });
   for (const o of dress) assert.ok(o.turned < 8 && o.left > 0.85, `${o.what} clothes: ${o.turned.toFixed(0)} degrees off, ${(100 * o.left).toFixed(0)}% of the colour left`);
+
+  // A clown's nose is not skin: it stays red, also on reddish skin.
+  const nose = await page.evaluate(async () => {
+    const r = await shoot((u, v) => { const k = person(u, v); return k === 3 ? (Math.hypot((u - 0.5) * 3, (v - 0.36) * 4) < 0.15 ? [240, 52, 60] : [182, 122, 112]) : k === 4 ? [225, 225, 228] : [40, 36, 34]; }, person, 'g7x', {}, { known: true });
+    const i = 144 * r.w + 150, a = colour(r.before, i), b = colour(r.after, i); return { turned: Math.abs(b.hue - a.hue), left: b.much / a.much };
+  });
+  assert.ok(nose.turned < 5 && nose.left > 0.85, `a red nose: ${nose.turned.toFixed(0)} degrees off, ${(100 * nose.left).toFixed(0)}% of the colour left`);
 
   // A burnt-out sky stays white right up to the person: no dark dots in it.
   const dots = await page.evaluate(async () => {
@@ -150,6 +166,6 @@ try {
   assert.ok(noise.clean < 0.006 && noise.noisy > 0.010 && noise.noisy < 0.022, `noise in a picture of leaves: ${noise.clean.toFixed(4)}, with noise of 0.015 added: ${noise.noisy.toFixed(4)}`);
 
   assert.deepEqual(errors, [], 'no console errors');
-  console.log(`render test passed (strength 0: ${still.toFixed(2)}, blots: ${blots.toFixed(1)}, steps: ${steps.most.toFixed(2)} / ${steps.mean.toFixed(2)}, strong colours: ${Math.max(...edges.map((o) => o.fall)).toFixed(1)}, clothes: ${Math.max(...dress.map((o) => o.turned)).toFixed(0)} degrees, ${(100 * Math.min(...dress.map((o) => o.left))).toFixed(0)}%, dots: ${(100 * dots).toFixed(2)}%, street: ${street.map((o) => o.now.toFixed(0)).join(' ')}, leaves: ${Math.max(...leaves.map((o) => o.from - o.to)).toFixed(1)} degrees, noise: ${noise.clean.toFixed(4)} / ${noise.noisy.toFixed(4)})`);
+  console.log(`render test passed (strength 0: ${still.toFixed(2)}, blots: ${blots.toFixed(1)}, steps: ${steps.most.toFixed(2)} / ${steps.mean.toFixed(2)}, haze: ${haze.toFixed(1)}, nose: ${nose.turned.toFixed(0)} degrees, ${(100 * nose.left).toFixed(0)}%, strong colours: ${Math.max(...edges.map((o) => o.fall)).toFixed(1)}, clothes: ${Math.max(...dress.map((o) => o.turned)).toFixed(0)} degrees, ${(100 * Math.min(...dress.map((o) => o.left))).toFixed(0)}%, dots: ${(100 * dots).toFixed(2)}%, street: ${street.map((o) => o.now.toFixed(0)).join(' ')}, leaves: ${Math.max(...leaves.map((o) => o.from - o.to)).toFixed(1)} degrees, noise: ${noise.clean.toFixed(4)} / ${noise.noisy.toFixed(4)})`);
 } catch (e) { failed = true; console.error(e); } finally { await app.close(); }
 process.exit(failed ? 1 : 0);

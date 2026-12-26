@@ -315,6 +315,7 @@ void main(){
   // light on the cheek keeps its colour, and so do lips and a red phone.
   float off = h - uSkinH + uSkinHue, cs = C/max(L, 0.05);
   float tone = skin*(1.0 - smoothstep(0.70, 1.30, abs(off))*smoothstep(0.04, 0.10, cs));
+  tone *= 1.0 - at.face.g*smoothstep(0.24, 0.32, cs)*(1.0 - smoothstep(0.50, 0.62, h))*smoothstep(0.30, 0.42, L)*smoothstep(0.75, 0.95, uSkinSat)*(1.0 - glow);      // no face is this red, unless the light is: a clown's nose, paint
   float lips = mix(smoothstep(0.18, 0.42, -off)*smoothstep(0.03, 0.07, cs)*(1.0 - glow), 1.0, smoothstep(0.15, 0.70, at.face.b)*smoothstep(-0.02, 0.10, -off));      // a finger or a beard there is not a lip
   lips *= smoothstep(0.45, 0.80, C/max(uSkinC, 0.03));      // teeth are not lips
   float far = abs(uSkinHue) > 0.001 ? clamp(off/uSkinHue, 0.0, 1.0) : 0.0;          // skin already lit by warm light needs less of the shift
