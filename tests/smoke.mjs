@@ -33,7 +33,7 @@ try {
   assert.ok(cam.w > 100 && cam.sd > 2, `viewfinder should show a picture (${JSON.stringify(cam)})`);
   await page.screenshot({ path: join(out, '1-camera.png') });
   await page.click('#camShutter');
-  await page.waitForFunction(() => window.digi.roll.photos.length === 1, null, { timeout: 20000 });
+  await page.waitForFunction(() => window.digi.roll.photos.length === 1, null, { timeout: 60000 });      // without a graphics card, and with other tests running, this can take half a minute
   const shot = await page.evaluate(() => { const p = window.digi.roll.photos[0]; return { w: p.w, h: p.h, size: p.blob.size, type: p.blob.type, name: p.name }; });
   assert.equal(shot.type, 'image/jpeg');
   assert.ok(shot.size > 5000 && shot.w > 300, `captured photo looks wrong: ${JSON.stringify(shot)}`);
@@ -41,7 +41,7 @@ try {
   await page.click('#camAspect'); await page.click('#camZooms button:nth-child(2)'); await page.click('#camStamp');
   await page.waitForTimeout(400);
   await page.click('#camShutter');
-  await page.waitForFunction(() => window.digi.roll.photos.length === 2, null, { timeout: 20000 });
+  await page.waitForFunction(() => window.digi.roll.photos.length === 2, null, { timeout: 60000 });
   await page.screenshot({ path: join(out, '2-camera-soft.png') });
 
   // ── convert

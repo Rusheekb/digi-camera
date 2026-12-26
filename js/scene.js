@@ -614,7 +614,8 @@ export function analyse(rgba, w, h, { seg = null, faces: points = [], place = nu
   // Face paint. Light that turns a face green or blue does the same to all other skin and
   // to the hair. So the colour is on the face if other skin looks as usual, or if the hair
   // has a colour that hair can have, but could not have come from any under such a light.
-  // Then it stays there, and what skin and light are like is read from the rest of the skin.
+  // Not if walls and clothes have that colour too: then it is light, and the hair is dyed.
+  // Paint stays there, and what skin and light are like is read from the rest of the skin.
   if (skin) {
     const [eu, ev] = skinError(skin.u, skin.v, skin.L), e = Math.hypot(eu, ev), odd = ramp(0.085, 0.12, e); let rest = null, usual = 0, own = 0;
     if (odd > 0) {
@@ -628,7 +629,12 @@ export function analyse(rgba, w, h, { seg = null, faces: points = [], place = nu
         usual = (1 - ramp(0.15, 0.35, same)) * (hair ? 1 - ramp(0.02, 0.05, now) * (1 - ramp(0.03, 0.07, before)) : 1); if (same < 0.3) rest = hands;
       }
     }
-    skin.paint = odd * Math.max(usual, own); skin.tells = skin.trust * (rest ? 1 : 1 - skin.paint);
+    skin.paint = odd * Math.max(usual, own);
+    if (skin.paint > 0) {
+      const on = L.map((x, i) => (Math.max(K[i], H[i], F[i]) < 0.1 && x > 0.25 && x < 0.96 ? 1 : 0)), like = L.map((x, i) => (A[i] * eu + B[i] * ev) / (Math.max(x, 0.05) * e * e));
+      if (sum(on) > 0.02 * n) skin.paint *= 1 - ramp(0.7, 0.95, percentiles(like, on, [0.5], -3, 3)[0]);
+    }
+    skin.tells = skin.trust * (rest ? 1 : 1 - skin.paint);
     if (rest) { skin.u = mix(skin.u, rest.u, skin.paint); skin.v = mix(skin.v, rest.v, skin.paint); } else skin.sure *= 1 - skin.paint;
   }
 

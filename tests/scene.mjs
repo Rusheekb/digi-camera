@@ -103,6 +103,9 @@ const lit = (by, more = {}) => light(Object.fromEntries(Object.entries({ ...seen
 const inPaint = [light({ paint: PAINT }), light({ paint: PAINT, skin: PAINT })], inGreen = lit([0.55, 1, 0.45]), inBlue = [[30, 25, 25], [125, 58, 34], [200, 150, 70]].map((hair) => lit([0.42, 0.6, 1], { hair }));
 assert.ok(Math.max(...inPaint) < 0.02 && inGreen > 0.06, `the light on a painted face, and on all painted skin: ${inPaint.map((x) => x.toFixed(3))}; in green light: ${inGreen.toFixed(3)}`);
 assert.ok(inBlue[0] > 0.1 && inBlue.every((x) => Math.abs(x - inBlue[0]) < 0.02), `blue light is found whatever colour the hair is, black, red or blond: ${inBlue.map((x) => x.toFixed(3))}`);      // red and golden hair hardly look blue in it
+// Green hair looks brown in red light, and pink hair in green light: as if the light were white.
+const dyed = [[[1, 0.4, 0.35], [75, 120, 75]], [[0.55, 1, 0.45], [215, 90, 150]]].map(([by, hair]) => [lit(by, { hair }), lit(by)]);
+assert.ok(dyed.every(([x, plain]) => plain > 0.05 && Math.abs(x - plain) < 0.02), `coloured light is found on dyed hair as well, compared with brown hair: ${dyed.map((d) => d.map((x) => x.toFixed(3)).join(' and '))}`);
 
 // A sky that only gets darker towards the corners is sky up to the corners, also
 // when trees stand in it. Where it stopped, the photo would get an outline.

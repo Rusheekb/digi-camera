@@ -192,7 +192,7 @@ The snapshots of rounds 6 and 7 come from a public collection of everyday photos
 
 - The outline of a person is sometimes wrong: flowers next to a face are lit like hair, a small hand is missed and stays dark.
 - A face under a hat stays rather dark. A face with the sun behind it can stay milky.
-- Two lamps of different colours on one face cannot be fully sorted out.
+- Two lamps of different colours on one face cannot be fully sorted out. A strongly coloured lamp very close to a face can be taken for face paint, and then its colour stays.
 - Gold face paint is taken for skin in yellow light, orange nail polish turns skin-coloured, and a painted mark can fade when the whole photo is very orange.
 - Photos that are already bright and clean change only a little. That is on purpose, but it is less of a transformation than people may expect.
 - What is blurry stays blurry.
