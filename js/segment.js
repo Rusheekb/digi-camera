@@ -5,27 +5,33 @@ import { createNet } from './nn.js';
 const HERE = new URL('../model/', import.meta.url);
 const CACHE = 'digi-model-1';   // kept across app updates, also when offline
 const EMPTY = 0.004;            // share of the frame below which there is nobody
+const STALL = 15000;            // ms without any data after which a download is given up
 
 async function fetchBytes(name, onProgress) {
   const url = new URL(name, HERE).href;
   let cache = null, res = null;
   try { cache = await caches.open(CACHE); res = await cache.match(url); } catch { /* no cache in private windows */ }
-  if (!res) {
-    res = await fetch(url);
-    if (!res.ok) throw new Error(`${name}: ${res.status}`);
-    if (cache) cache.put(url, res.clone()).catch(() => {});
-  }
-  const total = Number(res.headers.get('content-length')) || 0;
-  if (!res.body || !onProgress) return res.arrayBuffer();
-  const parts = [], reader = res.body.getReader(); let got = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    parts.push(value); got += value.length; onProgress(got, Math.max(total, got));
-  }
-  const out = new Uint8Array(got); let at = 0;
-  for (const p of parts) { out.set(p, at); at += p.length; }
-  return out.buffer;
+  const stop = new AbortController(); let timer = 0;
+  const alive = () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(), STALL); };
+  try {
+    alive();
+    if (!res) {
+      res = await fetch(url, { signal: stop.signal });
+      if (!res.ok) throw new Error(`${name}: ${res.status}`);
+      if (cache) cache.put(url, res.clone()).catch(() => {});
+    }
+    const total = Number(res.headers.get('content-length')) || 0;
+    if (!res.body || !onProgress) return await res.arrayBuffer();
+    const parts = [], reader = res.body.getReader(); let got = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      alive(); parts.push(value); got += value.length; onProgress(got, Math.max(total, got));
+    }
+    const out = new Uint8Array(got); let at = 0;
+    for (const p of parts) { out.set(p, at); at += p.length; }
+    return out.buffer;
+  } finally { clearTimeout(timer); }
 }
 
 export async function loadNet(onProgress) {

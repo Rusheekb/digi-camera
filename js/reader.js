@@ -1,9 +1,10 @@
 // Page side of worker.js: hands photos over and gets back a "scene", the
 // description of people and light that the engine needs to relight them.
-import { toCanvas } from './util.js';
+import { sleep, toCanvas } from './util.js';
 
 const EDGE = 1024;       // enough detail for a second look at small people
 const LIVE_EDGE = 256;
+const TRIES = 3;         // a worker that fails to start this often will not start at all
 
 export class Reader {
   constructor() {
@@ -12,20 +13,33 @@ export class Reader {
     this.progress = 0;       // download of the people finder, 0..1
     this.state = 'idle';     // idle, loading, ready, failed
     this.onchange = null;
+    this.onready = null;
     this.worker = null;
-    try { this.worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' }); } catch { this.state = 'failed'; return; }
-    this.worker.onmessage = ({ data }) => {
+    this.tries = 0;
+    this.began = 0;
+  }
+
+  start() {
+    if (this.worker || this.tries >= TRIES) return;
+    this.tries++;
+    let worker;
+    try { worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' }); } catch { return; }
+    worker.onmessage = ({ data }) => {
+      this.tries = 0;
       if ('progress' in data) { this.progress = data.progress; this.onchange?.(); return; }
       const call = this.calls.get(data.id);
       this.calls.delete(data.id);
       if (data.error) call?.reject(new Error(data.error)); else call?.resolve(data.scene);
     };
-    this.worker.onerror = (e) => {
+    worker.onerror = (e) => {      // it did not load, ran out of memory, or the browser is too old for module workers
       e.preventDefault?.();
-      for (const c of this.calls.values()) c.reject(new Error(e.message || 'worker failed'));
-      this.calls.clear();
-      this.worker = null;      // too old for module workers: go on without people
+      worker.terminate();
+      if (this.worker !== worker) return;
+      this.worker = null; this.state = 'failed';
+      const calls = [...this.calls.values()]; this.calls.clear();
+      for (const c of calls) c.reject(new Error(e.message || 'worker failed'));
     };
+    this.worker = worker;
   }
 
   call(msg, move = []) {
@@ -36,14 +50,29 @@ export class Reader {
   /** Fetch the people finder. Resolves to false when that is not possible. */
   load() {
     if (this.state === 'ready') return Promise.resolve(true);
+    this.start();
     if (!this.worker) { this.state = 'failed'; return Promise.resolve(false); }
     this.loading ||= (async () => {
-      this.state = 'loading'; this.onchange?.();
-      try { await this.call({ type: 'load' }); this.state = 'ready'; } catch (e) { console.warn('people finder:', e.message); this.state = 'failed'; this.loading = null; }
+      this.state = 'loading'; this.began = performance.now(); this.onchange?.();
+      try { await this.call({ type: 'load' }); this.state = 'ready'; } catch (e) { console.warn('people finder:', e.message); this.state = 'failed'; }
+      this.loading = null;
       this.onchange?.();
+      if (this.state === 'ready') this.onready?.();
       return this.state === 'ready';
     })();
     return this.loading;
+  }
+
+  /** Like load(), but does not wait for ever: the download goes on behind the scenes. */
+  soon(ms = 8000) {
+    const again = this.state === 'failed', loaded = this.load(), left = again ? 1000 : this.began + ms - performance.now();
+    return Promise.race([loaded, sleep(Math.max(left, 0)).then(() => false)]);
+  }
+
+  /** What to tell the user when there is no flash effect. */
+  get excuse() {
+    return this.state === 'loading' ? 'Still loading the part that finds people, so there is no flash effect yet.'
+      : 'Couldn\'t load the part that finds people, so there is no flash effect yet. Check your connection, or update your browser.';
   }
 
   /**
@@ -51,13 +80,15 @@ export class Reader {
    * live: quick version for the viewfinder. aim: { x, y }, light this as well.
    */
   async read(src, sw, sh, { live = false, aim = null } = {}) {
-    if (!this.worker) {
-      const { analyse } = await import('./scene.js'), c = toCanvas(src, sw, sh, 320, { reads: true });
-      return analyse(c.getContext('2d').getImageData(0, 0, c.width, c.height).data, c.width, c.height, null, aim);
+    if (!this.worker) this.load();
+    if (this.worker) {
+      const c = toCanvas(src, sw, sh, live ? LIVE_EDGE : EDGE, { reads: true });
+      const { data } = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height);
+      const { width: w, height: h } = c;
+      try { return await this.call({ type: 'read', rgba: data.buffer, w, h, live, aim }, [data.buffer]); }
+      catch (e) { if (this.worker) throw e; }
     }
-    const c = toCanvas(src, sw, sh, live ? LIVE_EDGE : EDGE, { reads: true });
-    const { data } = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height);
-    const { width: w, height: h } = c;
-    return this.call({ type: 'read', rgba: data.buffer, w, h, live, aim }, [data.buffer]);
+    const { analyse } = await import('./scene.js'), c = toCanvas(src, sw, sh, 320, { reads: true });      // no worker: here, without people
+    return analyse(c.getContext('2d').getImageData(0, 0, c.width, c.height).data, c.width, c.height, null, aim);
   }
 }

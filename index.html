@@ -37,7 +37,7 @@
               <button class="osd-btn" id="camFlash" aria-pressed="true" aria-label="Flash">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.5 2 5 13.5h5.2L9 22l9-12h-5.4z"/></svg><span>ON</span>
               </button>
-              <button class="osd-btn" id="camAspect" aria-label="Aspect ratio"><span>4:3</span></button>
+              <button class="osd-btn" id="camAspect" aria-label="Aspect ratio 4:3"><span>4:3</span></button>
               <button class="osd-btn" id="camStamp" aria-pressed="false" aria-label="Date stamp"><span>DATE</span></button>
               <button class="osd-btn" id="camHq" aria-label="Take a full-resolution photo with the phone's camera app" hidden><span>HQ</span></button>
               <span class="osd shots" id="camShots">[ 9999]</span>
@@ -103,7 +103,7 @@
         </div>
         <div class="actions">
           <button class="btn" id="edAdd">+ Photos</button>
-          <button class="btn" id="edAspect" aria-label="Crop">Crop: Original</button>
+          <button class="btn" id="edAspect">Crop: Original</button>
           <button class="btn" id="edStamp" aria-pressed="false">Date</button>
           <button class="btn primary" id="edSave">Save</button>
         </div>
@@ -123,7 +123,7 @@
   </main>
 </div>
 
-<div class="viewer" id="viewer" hidden>
+<div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-label="Photo" hidden>
   <div class="viewer-top">
     <span class="osd" id="viewerInfo"></span>
     <button class="round small" id="viewerClose" aria-label="Close">

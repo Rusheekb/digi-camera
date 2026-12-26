@@ -10,8 +10,23 @@ export class Engine {
   constructor() {
     this.canvas = document.createElement('canvas');
     this.canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.lost = true; });
-    this.canvas.addEventListener('webglcontextrestored', () => { this.init(); this.onrestore?.(); });
+    this.canvas.addEventListener('webglcontextrestored', () => {
+      try { this.init(); } catch (e) { this.lost = true; console.warn('engine:', e.message); return; }      // lost again already
+      for (const go of this.waiting) go();
+      this.onrestore?.();
+    });
+    this.waiting = new Set();
     this.init();
+  }
+
+  /** Resolves when the GPU can be used: phones take it away from a page now and then. */
+  ready(ms = 4000) {
+    if (!this.lost && !this.gl.isContextLost()) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const end = (then) => () => { clearTimeout(timer); this.waiting.delete(go); then(); };
+      const go = end(resolve), timer = setTimeout(end(() => reject(new Error('the GPU did not come back'))), ms);
+      this.waiting.add(go);
+    });
   }
 
   init() {
@@ -38,6 +53,7 @@ export class Engine {
 
     this.srcTex = this.texture();
     this.srcLong = 1;
+    this.source = null;      // the picture in srcTex, so that a view knows if it is still its own
     this.targets = {};
     this.maps = {};
     for (const name of ['person', 'skinMap', 'light', 'marks', 'tint']) this.maps[name] = this.texture();
@@ -104,6 +120,7 @@ export class Engine {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, src);
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    this.source = src;
     this.srcLong = Math.max(w, h);
     this.noise = scene ? noiseOf(src, w, h, scene.spots) : [0, 0];
     if (scene) this.setScene(scene);
@@ -134,7 +151,28 @@ export class Engine {
     this.targets = {};
     gl.bindTexture(gl.TEXTURE_2D, this.srcTex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    this.source = null;
     this.canvas.width = this.canvas.height = 1;
+  }
+
+  /**
+   * A finished picture, on a canvas of its own. If the GPU is taken away half
+   * way, waits for it and starts over; rejects rather than hand over a black one.
+   */
+  async develop(src, w, h, scene, P, ow, oh, view) {
+    for (let turn = 0; turn < 2; turn++) {
+      await this.ready();
+      this.setSource(src, w, h, scene);
+      if (!this.render(P, ow, oh, view)) continue;
+      const out = document.createElement('canvas');
+      out.width = ow; out.height = oh;
+      out.getContext('2d').drawImage(this.canvas, 0, 0);
+      this.gl.getError();      // waits for the GPU: if it is gone, we know now
+      if (this.gl.isContextLost()) continue;
+      this.trim();
+      return out;
+    }
+    throw new Error('the picture could not be drawn');
   }
 
   use(p, target, w, h) {
@@ -166,9 +204,10 @@ export class Engine {
    * Render `P` (see looks.js) at w x h into this.canvas.
    * view.crop = {x, y, w, h} in source UV (origin top-left); view.mirror flips X;
    * view.original shows the photo untouched; view.live is the viewfinder.
+   * Returns whether anything was drawn.
    */
   render(P, w, h, view = {}) {
-    if (this.lost || !this.scene) return;
+    if (this.lost || !this.scene) return false;
     const gl = this.gl, T = this.progs, S = this.scene;
     const crop = view.crop || { x: 0, y: 0, w: 1, h: 1 };
     if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
@@ -242,6 +281,7 @@ export class Engine {
       uCastDir: V.castDir, uSkinHue: V.skinHue, uSkinH: V.skinH, uSkinSat: V.skinSat, uSkinC: V.skinC, uSat: V.sat, uVib: V.vib, uDeep: V.deep, uWarm: V.warm, uGrain: V.grain,
     });
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    return !gl.isContextLost();
   }
 }
 

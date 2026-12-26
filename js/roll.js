@@ -8,13 +8,18 @@ class Store {
 
   async open() {
     try {
-      this.db = await new Promise((resolve, reject) => {
+      const db = await new Promise((resolve, reject) => {
         const req = indexedDB.open(DB, 1);
         req.onupgradeneeded = () => req.result.createObjectStore(STORE, { keyPath: 'id', autoIncrement: true });
         req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
+        req.onerror = req.onblocked = () => reject(req.error);
       });
+      const gone = () => { if (this.db === db) this.db = null; };
+      db.onclose = gone;
+      db.onversionchange = () => { db.close(); gone(); };
+      this.db = db;
     } catch { this.db = null; }   // private browsing: keep photos in memory for this visit
+    return this.db;
   }
 
   tx(mode, fn) {
@@ -22,13 +27,28 @@ class Store {
       const t = this.db.transaction(STORE, mode);
       const req = fn(t.objectStore(STORE));
       t.oncomplete = () => resolve(req?.result);
-      t.onerror = t.onabort = () => reject(t.error);
+      t.onerror = t.onabort = () => reject(t.error || req?.error);
     });
   }
 
+  // Phones close the database of a page that was in the background for a while.
+  // Open it again and give it one more try.
+  async use(mode, fn) {
+    if (!this.db && !(await this.open())) throw new Error('no database');
+    try { return await this.tx(mode, fn); } catch (e) {
+      if (e?.name === 'QuotaExceededError') throw e;
+      try { this.db?.close(); } catch { /* closed already */ }
+      if (!(await this.open())) throw e;
+      return this.tx(mode, fn);
+    }
+  }
+
+  // A photo that could not be stored is kept until the page is closed. `temp`
+  // says so, and why: the user has to save it elsewhere now.
   async add(photo) {
-    if (this.db) {
-      try { photo.id = await this.tx('readwrite', (s) => s.add(photo)); return photo; } catch { /* quota: fall through */ }
+    try { photo.id = await this.use('readwrite', (s) => s.add(photo)); return photo; } catch (e) {
+      console.warn('roll:', e?.message || e);
+      photo.temp = e?.name === 'QuotaExceededError' ? 'full' : 'closed';
     }
     photo.id = 'm' + (++this.memId);
     this.mem.push(photo);
@@ -36,13 +56,13 @@ class Store {
   }
 
   async all() {
-    const saved = this.db ? await this.tx('readonly', (s) => s.getAll()).catch(() => []) : [];
+    const saved = await this.use('readonly', (s) => s.getAll()).catch(() => []);
     return [...saved, ...this.mem].sort((a, b) => b.ts - a.ts);
   }
 
   async remove(id) {
     if (typeof id === 'string') this.mem = this.mem.filter((p) => p.id !== id);
-    else if (this.db) await this.tx('readwrite', (s) => s.delete(id));
+    else await this.use('readwrite', (s) => s.delete(id));
   }
 }
 
@@ -75,7 +95,16 @@ export class Roll {
     const saved = await this.store.add({ ...photo, ts: Date.now() });
     this.photos.unshift(saved);
     this.changed();
+    if (!saved.temp && !this.asked) {      // ask the browser not to clear the photos when space gets tight
+      this.asked = true;
+      navigator.storage?.persisted?.().then((on) => on || navigator.storage.persist()).catch(() => {});
+    }
     return saved;
+  }
+
+  /** What to tell the user about a photo that is only in memory. */
+  static warning(photo, many = false) {
+    return (photo.temp === 'full' ? 'Storage is full' : 'Not stored on this device') + (many ? ': save or share these photos now.' : ': save or share this photo now.');
   }
 
   changed() {
@@ -90,28 +119,35 @@ export class Roll {
     grid.replaceChildren(...this.photos.map((p) => {
       const b = document.createElement('button');
       b.style.backgroundImage = `url(${this.thumbUrl(p)})`;
-      b.setAttribute('aria-label', `Open ${p.name}`);
+      b.setAttribute('aria-label', `Open ${p.name}` + (p.temp ? ', not stored' : ''));
+      b.classList.toggle('temp', !!p.temp);
       b.onclick = () => this.open(p);
       return b;
     }));
   }
 
   open(p, hint) {
+    if (!this.current) this.back = document.activeElement;
     this.current = p;
     if (this.fullUrl) URL.revokeObjectURL(this.fullUrl);
     this.fullUrl = URL.createObjectURL(p.blob);
     $('#viewerImg').src = this.fullUrl;
-    $('#viewerInfo').textContent = `${p.name}  ${p.w}×${p.h}  ${(p.look || '').toUpperCase()}`;
+    $('#viewerInfo').textContent = `${p.name}  ${p.w}×${p.h}  ${p.temp ? 'NOT STORED' : (p.look || '').toUpperCase()}`;
     $('#viewerShare').hidden = !canShare(p.blob, p.name);
     $('#viewer').hidden = false;
+    $('#app').inert = true;      // keyboard and screen reader stay in the viewer
+    $('#viewerClose').focus({ preventScroll: true });
     if (hint) toast(hint, 3200);
   }
 
   close() {
     $('#viewer').hidden = true;
+    $('#app').inert = false;
     $('#viewerImg').removeAttribute('src');
     if (this.fullUrl) { URL.revokeObjectURL(this.fullUrl); this.fullUrl = null; }
     this.current = null;
+    if (this.back?.isConnected) this.back.focus({ preventScroll: true });
+    this.back = null;
   }
 
   async removeCurrent() {

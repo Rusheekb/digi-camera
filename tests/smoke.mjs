@@ -2,35 +2,17 @@
 // camera, takes a photo, converts a photo, and checks the roll.
 //   npm test                      (screenshots land in tests/out/)
 //   SAMPLE=/path/to/photo.jpg npm test   to convert a real photo instead of the synthetic one
-import { createRequire } from 'node:module';
-import { spawn } from 'node:child_process';
 import { mkdir, readFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
+import { boot, root, sample } from './boot.mjs';
 
-const { chromium } = createRequire(import.meta.url)('playwright');
-const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const out = join(root, 'tests', 'out');
-const port = 5300 + Math.floor(Math.random() * 400);
-const url = `http://localhost:${port}/`;
 await mkdir(out, { recursive: true });
-
-const server = spawn(process.execPath, [join(root, 'server.mjs')], { env: { ...process.env, PORT: String(port) }, stdio: 'ignore' });
-await new Promise((r) => setTimeout(r, 600));
-
-const args = ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'];
-if (process.env.FAKE_VIDEO) args.push(`--use-file-for-fake-video-capture=${process.env.FAKE_VIDEO}`);
-const browser = await chromium.launch({ args });
+const app = await boot();
 let failed = false;
 try {
-  const ctx = await browser.newContext({ viewport: { width: 390, height: 780 }, deviceScaleFactor: Number(process.env.DPR || 1), hasTouch: false, acceptDownloads: true, permissions: ['camera'] });
-  const page = await ctx.newPage();
-  const errors = [];
-  page.on('pageerror', (e) => errors.push(e.message));
-  if (process.env.DEBUG) page.on('console', (m) => console.log('[page]', m.type(), m.text()));
-  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
-  await page.goto(url);
+  const { page, errors } = await app.open();
 
   // Mean brightness and spread of a canvas, to tell "rendered" from "blank".
   const stats = (sel) => page.evaluate((sel) => {
@@ -64,22 +46,7 @@ try {
   // ── convert
   await page.click('.tabs button[data-tab="convert"]');
   await page.screenshot({ path: join(out, '3-convert-empty.png') });
-  let file;
-  if (process.env.SAMPLE) {
-    file = { name: 'sample.jpg', mimeType: 'image/jpeg', buffer: await readFile(process.env.SAMPLE) };
-  } else {
-    const b64 = await page.evaluate(() => {
-      const c = document.createElement('canvas'); c.width = 1200; c.height = 1600;
-      const g = c.getContext('2d');
-      const sky = g.createLinearGradient(0, 0, 0, 1600); sky.addColorStop(0, '#4d6fa8'); sky.addColorStop(1, '#2b2b33');
-      g.fillStyle = sky; g.fillRect(0, 0, 1200, 1600);
-      g.fillStyle = '#c98e6f'; g.beginPath(); g.ellipse(600, 640, 230, 300, 0, 0, 7); g.fill();
-      g.fillStyle = '#31466b'; g.fillRect(300, 980, 600, 620);
-      g.fillStyle = '#fff'; g.beginPath(); g.arc(980, 220, 40, 0, 7); g.fill();
-      return c.toDataURL('image/jpeg', 0.9).split(',')[1];
-    });
-    file = { name: 'synthetic.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(b64, 'base64') };
-  }
+  const file = process.env.SAMPLE ? { name: 'sample.jpg', mimeType: 'image/jpeg', buffer: await readFile(process.env.SAMPLE) } : await sample(page);
   await page.setInputFiles('#edFile', [file]);
   await page.waitForSelector('#editor:not([hidden])');
   await page.waitForFunction(() => window.digi.views.convert.item.scene, null, { timeout: 30000 });
@@ -131,7 +98,7 @@ try {
   const kept = await held(), away = kept.indexOf(0);
   assert.ok(away > 0 && kept[0] && kept.reduce((a, b) => a + b) <= 6, `previews in memory: ${kept}`);
   await page.click(`#edStrip button:nth-child(${away + 1})`);
-  await page.waitForFunction((i) => window.digi.views.convert.items[i].preview && window.digi.sourceOwner === window.digi.views.convert.items[i], away, { timeout: 15000 });
+  await page.waitForFunction((i) => window.digi.views.convert.items[i].preview && window.digi.engine.source === window.digi.views.convert.items[i].preview, away, { timeout: 15000 });
   assert.ok((await stats('#edCanvas')).sd > 2, 'a photo opened again should show');
   await page.screenshot({ path: join(out, '5-convert-batch.png') });
 
@@ -157,13 +124,12 @@ try {
 } catch (e) {
   failed = true;
   console.error(e);
-  const page = browser.contexts()[0]?.pages()[0];
+  const page = app.browser.contexts()[0]?.pages()[0];
   if (page) {
     await page.screenshot({ path: join(out, 'failure.png') }).catch(() => {});
     console.error('page state:', await page.evaluate(() => ({ notice: document.querySelector('#camNoticeTitle')?.textContent, tab: window.digi?.tab, body: document.body.innerText.slice(0, 200) })).catch(() => null));
   }
 } finally {
-  await browser.close();
-  server.kill();
+  await app.close();
 }
 process.exit(failed ? 1 : 0);

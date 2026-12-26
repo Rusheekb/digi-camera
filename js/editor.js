@@ -2,10 +2,13 @@
 // saving re-renders from the full-resolution original.
 import { cropFor } from './engine.js';
 import { LOOKS, TOOLS, lookById, lookParams } from './looks.js';
-import { $, toast, busy, pref, setPref, nextFileName, loadImage, toCanvas, finishPhoto, drawDateStamp, fitFrame, previewSize, canShare, share, download, isTouch } from './util.js';
+import { Roll } from './roll.js';
+import { $, toast, busy, pref, setPref, nextFileName, loadImage, toCanvas, encode, drawDateStamp, fitFrame, previewSize, canShare, share, download, isTouch } from './util.js';
 
 const PREVIEW_EDGE = 1600;
 const KEEP = 6;          // previews held in memory: phones limit the total size of all canvases
+const PHOTO = /\.(jpe?g|png|webp|heic|heif|avif|gif|bmp)$/i;
+const count = (n) => `${n} photo${n === 1 ? '' : 's'}`;
 const CROPS = [
   { label: 'Original', a: () => null },
   { label: '4:3', a: (land) => (land ? 4 / 3 : 3 / 4) },
@@ -54,10 +57,10 @@ export class EditorView {
       $('#edTools').append(b);
     }
     const range = $('#edRange');
-    range.oninput = () => { this.params[this.tool.key] = Number(range.value); this.sync(false); this.renderSoon(); };
-    $('#edReset').onclick = () => { this.params[this.tool.key] = lookParams(this.lookId)[this.tool.key]; this.sync(); this.renderSoon(); };
-    $('#edAspect').onclick = () => { this.crop = CROPS[(CROPS.indexOf(this.crop) + 1) % CROPS.length]; this.sync(); this.layout(); this.renderSoon(); };
-    $('#edStamp').onclick = () => { this.stamp = !this.stamp; setPref('stamp', this.stamp); this.sync(); this.renderSoon(); };
+    range.oninput = () => { this.params[this.tool.key] = Number(range.value); this.sync(false); this.edited(); };
+    $('#edReset').onclick = () => { this.params[this.tool.key] = lookParams(this.lookId)[this.tool.key]; this.sync(); this.edited(); };
+    $('#edAspect').onclick = () => { this.crop = CROPS[(CROPS.indexOf(this.crop) + 1) % CROPS.length]; this.sync(); this.layout(); this.edited(); };
+    $('#edStamp').onclick = () => { this.stamp = !this.stamp; setPref('stamp', this.stamp); this.sync(); this.edited(); };
     $('#edSave').onclick = () => this.save();
 
     // Hold to compare with the original.
@@ -79,6 +82,7 @@ export class EditorView {
       const again = it.aim && Math.hypot(at.x - it.aim.x, at.y - it.aim.y) < 0.08;
       it.aim = again ? null : at;
       this.placeAf(at);
+      this.edited();
       this.read(it);
     });
 
@@ -98,22 +102,32 @@ export class EditorView {
 
   get item() { return this.items[this.index]; }
 
-  show() { this.shown = true; this.layout(); this.renderSoon(); }
+  show() {
+    this.shown = true;
+    this.stamp = pref('stamp', this.stamp); this.sync();      // Camera has the same switch
+    this.layout();
+    this.renderSoon();
+  }
+
   hide() { this.shown = false; }
 
+  // What is on screen is no longer what was saved.
+  edited() { this.saved = false; this.renderSoon(); }
+
   async addFiles(files) {
-    files = files.filter((f) => f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif|avif|gif|bmp)$/i.test(f.name));
-    if (!files.length) return;
+    if (this.saving) { toast('Still saving. Add these when it is done.'); return; }
+    const other = files.length;
+    files = files.filter((f) => f.type.startsWith('image/') || PHOTO.test(f.name));
+    if (!files.length) { if (other) toast('Those aren\'t photos this app can open.'); return; }
     busy(files.length > 1 ? `Loading ${files.length} photos…` : 'Loading…');
-    let failed = 0;
-    const added = [];
+    const failed = [], added = [];
     for (const file of files) {
       try {
         const img = await loadImage(file), w = img.naturalWidth, h = img.naturalHeight, preview = toCanvas(img, w, h, PREVIEW_EDGE);
         const it = { file, w, h, preview, aim: null, scene: null, thumb: toCanvas(preview, preview.width, preview.height, 120).toDataURL('image/jpeg', 0.7) };
         added.push(it);
         if (added.length > KEEP) this.drop(it);
-      } catch { failed++; }
+      } catch { failed.push(file.name); }
     }
     if (added.length) {
       if (this.saved) { for (const it of this.recent) this.drop(it); this.recent = []; this.items = []; }   // a new batch
@@ -122,7 +136,10 @@ export class EditorView {
     const first = this.items.length;
     this.items.push(...added);
     busy(null);
-    if (failed) toast(failed === files.length ? 'Those files couldn\'t be opened as images.' : `${failed} file${failed > 1 ? 's' : ''} couldn't be opened.`);
+    if (failed.length) {
+      toast(failed.every((name) => /\.hei[cf]$/i.test(name)) ? 'This browser can\'t open HEIC photos. Use Safari, or export them as JPEG first.'
+        : failed.length === files.length ? 'Those files couldn\'t be opened as images.' : `${count(failed.length)} couldn't be opened.`, 4000);
+    }
     if (this.items.length > first) {
       $('#edEmpty').hidden = true;
       $('#editor').hidden = false;
@@ -156,17 +173,36 @@ export class EditorView {
     it.preview = null;
   }
 
-  // Find the people and the light in a photo. The photo shows as it is until then.
+  // Find the people and the light in a photo. The photo shows as it is until
+  // then. Tapped again meanwhile: once more afterwards, for the last tap only.
   read(it) {
-    const turn = it.turn = (it.turn || 0) + 1;
-    return (it.ready = (async () => {
-      const found = await this.app.reader.load(), p = await this.previewOf(it);
-      const scene = await this.app.reader.read(p, p.width, p.height, { aim: it.aim });
-      if (turn !== it.turn) return it.ready;      // tapped again meanwhile
-      it.scene = scene;
-      if (!found && !this.warned) { this.warned = true; toast('Couldn\'t load the part that finds people, so there is no flash effect. Check your connection, or update your browser, and add the photo again.', 5000); }
-      if (it === this.item) { this.app.sourceOwner = null; this.renderSoon(); }
-    })().catch((e) => { console.error(e); if (it === this.item) toast('That photo couldn\'t be read. Try adding it again.'); }));
+    it.turn = (it.turn || 0) + 1;
+    it.ready = it.reading ||= (async () => {
+      try {
+        for (let turn = 0; turn !== it.turn;) {
+          turn = it.turn;
+          const found = await this.app.reader.soon(), p = await this.previewOf(it);
+          const scene = await this.app.reader.read(p, p.width, p.height, { aim: it.aim });
+          if (turn !== it.turn) continue;
+          it.scene = scene; it.failed = false;
+          if (!found && !this.warned) { this.warned = true; toast(this.app.reader.excuse, 5000); }
+        }
+      } catch (e) {
+        console.error(e);
+        it.failed = !it.scene;
+        if (it === this.item) toast('That photo couldn\'t be read. Try adding it again.');
+      } finally { it.reading = null; }
+      if (it === this.item) this.renderSoon();
+    })();
+    return it.ready;
+  }
+
+  // The people finder came late: read the photos again that were read without it.
+  readAgain() {
+    for (const it of [this.item, ...this.items]) if (it?.scene && !it.scene.people && !it.late) {
+      it.late = true;
+      it.ready = this.queue = this.queue.then(() => this.read(it)).finally(() => { it.late = false; });
+    }
   }
 
   buildStrip() {
@@ -186,7 +222,6 @@ export class EditorView {
     this.index = i;
     if (this.item.preview) this.keep(this.item);
     if (!this.item.turn) this.read(this.item);      // ahead of the others in the queue
-    this.app.sourceOwner = null;
     [...$('#edStrip').children].forEach((b, n) => b.setAttribute('aria-pressed', n === i));
     this.layout();
     this.renderSoon();
@@ -196,7 +231,7 @@ export class EditorView {
     this.lookId = id;
     setPref('edLook', id);
     this.params = lookParams(id);
-    if (!quiet) toast(lookById(id).hint, 1600);
+    if (!quiet) { toast(lookById(id).hint, 1600); this.saved = false; }
     this.sync();
     this.renderSoon();
   }
@@ -220,6 +255,7 @@ export class EditorView {
     const it = this.item, reader = this.app.reader;
     let text = '';
     if (this.comparing) text = 'ORIGINAL';
+    else if (it?.failed) text = 'COULDN\'T READ THIS PHOTO';
     else if (it && !it.scene) text = reader.state === 'loading' ? `GETTING READY ${Math.round(reader.progress * 100)}%` : 'READING THE LIGHT…';
     else if (it && !it.scene.hasPerson) text = 'NO PERSON: TAP TO AIM THE FLASH';
     const el = $('#edBadge');
@@ -264,62 +300,65 @@ export class EditorView {
       this.ctx.drawImage(p, crop.x * p.width, crop.y * p.height, crop.w * p.width, crop.h * p.height, 0, 0, W, H);
       return;
     }
-    if (this.app.sourceOwner !== it) { this.engine.setSource(p, p.width, p.height, it.scene); this.app.sourceOwner = it; }
-    this.engine.render({ ...this.params, seed: 7 }, W, H, { crop });
+    if (this.engine.source !== p || this.engine.scene !== it.scene) this.engine.setSource(p, p.width, p.height, it.scene);
+    if (!this.engine.render({ ...this.params, seed: 7 }, W, H, { crop })) return;      // no GPU at the moment: again when it is back
     this.ctx.drawImage(this.engine.canvas, 0, 0);
     if (this.stamp) drawDateStamp(this.ctx, W, H);
   }
 
-  // Full-resolution render of one item.
+  // Full-resolution version of one item, as files.
   async develop(it) {
+    if (!it.scene && !it.reading) this.read(it);
     await it.ready;
     if (!it.scene) throw new Error('photo was not read');
-    const img = await loadImage(it.file);
-    const full = toCanvas(img, it.w, it.h, this.engine.maxSize);
-    const crop = this.cropFor(it);
+    const full = toCanvas(await loadImage(it.file), it.w, it.h, this.engine.maxSize), crop = this.cropFor(it);
     const ow = Math.max(2, Math.round(crop.w * full.width)), oh = Math.max(2, Math.round(crop.h * full.height));
-    this.app.sourceOwner = null;
-    this.engine.setSource(full, full.width, full.height, it.scene);
-    full.width = full.height = 0;   // release the big canvas promptly
-    this.engine.render({ ...this.params, seed: Math.random() * 500 }, ow, oh, { crop });
-    const out = await finishPhoto(this.engine.canvas, { stamp: this.stamp });
-    out.canvas.width = out.canvas.height = 0;
-    this.engine.trim();
-    return out;
+    try {
+      const photo = await this.engine.develop(full, full.width, full.height, it.scene, { ...this.params, seed: Math.random() * 500 }, ow, oh, { crop });
+      if (this.stamp) drawDateStamp(photo.getContext('2d'), ow, oh);
+      return await encode(photo);
+    } finally { full.width = full.height = 0; }      // release the big canvas promptly
   }
 
   async save() {
     if (!this.items.length || this.saving) return;
     this.saving = true;
-    const many = this.items.length > 1;
-    const saved = [];
-    try {
-      for (let i = 0; i < this.items.length; i++) {
-        busy(many ? `Developing ${i + 1} of ${this.items.length}…` : 'Developing…');
-        await new Promise((r) => setTimeout(r, 30));   // let the overlay paint
-        const out = await this.develop(this.items[i]);
-        saved.push(await this.app.roll.add({ blob: out.blob, thumb: out.thumb, w: out.w, h: out.h, name: nextFileName(), look: this.lookId, from: 'convert' }));
-      }
-    } catch (e) {
-      console.error(e);
-      toast('Something went wrong while developing. Try again.');
-    } finally {
-      busy(null);
-      this.saving = false;
-      this.renderSoon();
+    // After a save in which something went wrong, only what is missing is saved again.
+    const list = [...this.items], many = list.length > 1, retry = this.missed, kept = []; let failed = 0;
+    const settings = (it) => JSON.stringify([this.lookId, this.params, this.crop.label, this.stamp, it.aim]);
+    for (const [i, it] of list.entries()) {
+      const now = settings(it);
+      if (retry && it.savedAs === now) continue;
+      busy(many ? `Developing ${i + 1} of ${list.length}…` : 'Developing…');
+      await new Promise((r) => setTimeout(r, 30));   // let the overlay paint
+      try {
+        kept.push(await this.app.roll.add({ ...await this.develop(it), name: nextFileName(), look: this.lookId, from: 'convert' }));
+        it.savedAs = now;
+      } catch (e) { console.error(e); failed++; }
     }
-    if (!saved.length) return;
-    this.saved = saved.length === this.items.length;
+    busy(null);
+    this.saving = false;
+    this.missed = failed > 0;
+    this.saved = !failed;
+    this.renderSoon();
+    const rest = failed ? ` ${count(failed)} couldn't be developed: tap Save to try again.` : '';
+    if (!kept.length) { toast(failed > 1 ? rest.trim() : 'Something went wrong while developing. Try again.', 4000); return; }
 
     // Hand the files to the device. Phones go through the share sheet (that is
     // where "Save Image" lives); desktops get ordinary downloads.
-    if (isTouch() && canShare(saved[0].blob, saved[0].name)) {
-      if (many) { toast(`${saved.length} photos are in your Roll. Open one to save or share it.`, 3600); this.app.show('roll'); return; }
-      if (!(await share(saved[0].blob, saved[0].name))) this.app.roll.open(saved[0], 'Saved to your Roll. Tap Share to add it to your photo library.');
-      else toast('Saved to your Roll');
+    const lost = kept.find((p) => p.temp);
+    if (isTouch() && canShare(kept[0].blob, kept[0].name)) {
+      if (many) {
+        toast((lost ? Roll.warning(lost, true) : `${count(kept.length)} ${kept.length === 1 ? 'is' : 'are'} in your Roll. Open one to save or share it.`) + rest, lost || failed ? 6000 : 3600);
+        this.app.show('roll');
+        return;
+      }
+      if (!(await share(kept[0].blob, kept[0].name))) this.app.roll.open(kept[0], lost ? Roll.warning(lost) : 'Saved to your Roll. Tap Share to add it to your photo library.');
+      else toast(lost ? 'Shared. It is not kept in your Roll: the browser didn\'t store it.' : 'Saved to your Roll');
     } else {
-      saved.forEach((p, i) => setTimeout(() => download(p.blob, p.name), i * 350));
-      toast(many ? `${saved.length} photos saved and added to your Roll` : `${saved[0].name} saved and added to your Roll`);
+      kept.forEach((p, i) => setTimeout(() => download(p.blob, p.name), i * 350));
+      const what = many ? `${count(kept.length)} saved` : `${kept[0].name} saved`;
+      toast(what + (lost ? ', but not kept in your Roll: the browser didn\'t store ' + (many ? 'them.' : 'it.') : ' and added to your Roll.') + rest, lost || failed ? 6000 : 2400);
     }
   }
 }

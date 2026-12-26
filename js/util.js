@@ -26,8 +26,10 @@ export function setPref(key, value) {
 }
 
 // Camera-style running file number: IMG_0001.JPG, IMG_0002.JPG, ...
+let lastNumber = 0;      // in case the browser does not let us store it
 export function nextFileName() {
-  const n = (pref('counter', 0) % 9999) + 1;
+  const n = (Math.max(lastNumber, pref('counter', 0)) % 9999) + 1;
+  lastNumber = n;
   setPref('counter', n);
   return `IMG_${String(n).padStart(4, '0')}.JPG`;
 }
@@ -42,7 +44,8 @@ export function loadImage(blob) {
   });
 }
 
-// Draw any image source into a canvas whose long edge is at most maxEdge.
+// Draw any image source into a canvas whose long edge is at most maxEdge, on
+// white where it is transparent.
 // reads: the pixels are going to be read back, so keep them in normal memory.
 export function toCanvas(src, sw, sh, maxEdge, { reads = false } = {}) {
   const k = Math.min(1, maxEdge / Math.max(sw, sh));
@@ -51,6 +54,8 @@ export function toCanvas(src, sw, sh, maxEdge, { reads = false } = {}) {
   c.height = Math.max(1, Math.round(sh * k));
   const ctx = c.getContext('2d', { willReadFrequently: reads });
   ctx.imageSmoothingQuality = 'high';
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, c.width, c.height);
   ctx.drawImage(src, 0, 0, c.width, c.height);
   return c;
 }
@@ -82,17 +87,14 @@ export function drawDateStamp(ctx, w, h, date = new Date()) {
   ctx.restore();
 }
 
-// Copy the engine's output out of WebGL, stamp it, and encode photo + thumbnail.
-export async function finishPhoto(glCanvas, { stamp = false } = {}) {
-  const w = glCanvas.width, h = glCanvas.height;
-  const c = document.createElement('canvas');
-  c.width = w; c.height = h;
-  const ctx = c.getContext('2d');
-  ctx.drawImage(glCanvas, 0, 0);
-  if (stamp) drawDateStamp(ctx, w, h);
-  const blob = await canvasBlob(c);
-  const thumb = await canvasBlob(toCanvas(c, w, h, 420), 'image/jpeg', 0.8);
-  return { blob, thumb, w, h, canvas: c };
+// A finished picture as files: photo and thumbnail. Uses up the canvas.
+export async function encode(canvas) {
+  const { width: w, height: h } = canvas;
+  try {
+    const blob = await canvasBlob(canvas);
+    const thumb = await canvasBlob(toCanvas(canvas, w, h, 420), 'image/jpeg', 0.8);
+    return { blob, thumb, w, h };
+  } finally { canvas.width = canvas.height = 0; }      // frees the memory now, not some time later
 }
 
 const asFile = (blob, name) => new File([blob], name, { type: blob.type || 'image/jpeg' });
