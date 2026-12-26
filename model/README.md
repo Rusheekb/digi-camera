@@ -1,69 +1,77 @@
-# The people finder
+# The networks
 
-Finds hair, skin, face and clothes in a photo, on the device. digi uses it to
-light the person and the background separately.
+digi lights the person and the background separately, and lights a face according to its shape. Three small neural networks tell it where people and faces are. They run on the device.
 
 | file | what it is |
 |---|---|
-| `people.bin` | the network's weights, 4.3 MB |
-| `nn.wasm` | a small engine that runs it, 22 KB, built from `src/nn.c` |
-| `../js/nn.js` | loads the two and runs them |
-| `src/convert.py` | makes `people.bin` from the original model file |
+| `people.bin` | finds hair, skin, face and clothes, and the kind of scene, 4.3 MB |
+| `find.bin` | finds faces, 0.2 MB |
+| `face.bin` | places 478 points on a face, 1.4 MB |
+| `nn.wasm` | a small engine that runs them, 25 KB, built from `src/nn.c` |
+| `../js/nn.js` | loads the engine and a network, and runs it |
+| `../js/segment.js`, `../js/faces.js` | download the files, prepare the picture, read the results |
+| `src/convert.py` | makes the `.bin` files from the original models |
+| `src/scene.npz` | the part that tells the kind of scene |
 | `src/build.sh` | compiles `src/nn.c` |
-| `src/test/` | compares the result with the original |
+| `src/test/` | compares `people.bin` with the original |
 
-## Where the network comes from
+**When a `.bin` file changes, put its new size into `FILES` in `../js/segment.js`.** That is how the app tells a complete, current file from a damaged or old one.
 
-It is Google's **MediaPipe Multiclass Selfie Segmentation** (256 x 256), by Adel
-Ahmadyan, Google. [Model card](https://storage.googleapis.com/mediapipe-assets/Model%20Card%20Multiclass%20Segmentation.pdf),
-[original file](https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite).
-The model card licenses it under the Apache License, Version 2.0, a copy of
-which is in `LICENSE`.
+None of these networks recognises who someone is, and nothing they find is stored. The face points only say where forehead, nose, cheeks and lips are.
 
-**What was changed:** consecutive linear layers were merged, which does not change
-the result, and the weights are stored as 8 and 16 bit integers, which changes it
-slightly. The file format is our own. Nothing was retrained.
+## Where they come from
 
-What the model card says about its limits applies here too: masks are not pixel
-perfect, and they get worse in poor light, with strong backlight, noise, motion
-and things in front of the person. It also finds people with the darkest skin
-somewhat less exactly than others (mean overlap 68% against 77% for everyone).
+All three are from Google's **MediaPipe**, licensed under the Apache License, Version 2.0. A copy is in `LICENSE`.
+
+| network | authors named on its model card | original |
+|---|---|---|
+| Multiclass Selfie Segmentation, 256 x 256 ([card](https://storage.googleapis.com/mediapipe-assets/Model%20Card%20Multiclass%20Segmentation.pdf)) | Adel Ahmadyan | [selfie_multiclass_256x256.tflite](https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite) |
+| BlazeFace, short range ([paper](https://arxiv.org/abs/2006.10204)) | Valentin Bazarevsky, Yury Kartynnik, Artsiom Ablavatski | [blaze_face_short_range.tflite](https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite) |
+| Face Mesh V2 | Geng Yan, Ivan Grishchenko | `face_landmarks_detector.tflite` inside [face_landmarker.task](https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task), which is a zip file |
+
+**What was changed:** consecutive linear layers were merged, which does not change the result, and the weights are stored as 8 and 16 bit integers, which changes it slightly. The file format is our own. The networks were not retrained.
+
+**What was added:** the kind of scene. The segmentation network has to understand a picture before it can find people in it. digi takes the average of one of its inner layers (384 numbers) and weighs them for four answers: indoors, night, golden hour, daylight. Only these weights were trained here, on photos sorted by hand. On photos left out of the training it is right for 91 to 92 of 100. Telling a room from the open air works for 95 of 100, golden hour from everything else for 94 to 95.
+
+What the model cards say about limits applies here too. Masks are not pixel perfect, and they get worse in poor light, with strong backlight, noise, motion and things in front of the person. The segmentation finds people with the darkest skin somewhat less exactly than others (mean overlap 68% against 77% for everyone). Faces that are turned away, covered or very small may not be found; digi then lights the person without knowing the shape of the face.
 
 ## Why not use MediaPipe itself
 
-The current version of its web package (`@mediapipe/tasks-vision` 1.5.0) contains
-code that reports usage to a Google server. digi promises that nothing leaves the
-device, so it runs the network with its own engine, which has no code for network
-access at all. It is also smaller (22 KB instead of 13.8 MB) and was about
-twice as fast in our test.
+The current version of its web package (`@mediapipe/tasks-vision` 1.5.0) contains code that reports usage to a Google server. digi promises that nothing leaves the device, so it runs the networks with its own engine, which has no code for network access at all. It is also much smaller (25 KB instead of 13.8 MB), and it ran the segmentation about twice as fast in our test.
 
 ## Accuracy
 
-Compared with the original on 232 photos: the person mask overlaps by 99.5% on
-average and 90.6% in the worst photo. No photo showed a visible change, meaning a
-connected area of at least 0.1% of the frame that is more than one or two pixels
-wide. The worst photos are ones where the original is undecided as well. 29 of the
-232 photos were also used to choose which layers get 16 bits.
+- **People.** Compared with the original on 232 photos, the person mask overlaps by 99.5% on average and 90.6% in the worst photo. No photo showed a visible change, meaning a connected area of at least 0.1% of the frame that is more than one or two pixels wide. The worst photos are ones where the original is undecided as well. 29 of the 232 photos were also used to choose which layers get 16 bits.
+- **Face points.** Compared with the original on 99 faces, the points are off by 1 pixel on average for half of the faces and by less than 3 for 90% of them, at worst by 6.6, on a face 256 pixels wide.
 
 ## Speed
 
-One run takes about 0.2 s in Chromium on a shared 4-core server (2.3 GHz), one
-thread. It needs WebAssembly SIMD: Chrome 91, Firefox 89, Safari 16.4 or newer.
-Not measured on phones.
+On a shared 4-core server (2.3 GHz), one thread, in Node:
+
+| network | time per run | multiplications | memory |
+|---|---|---|---|
+| people | 0.11 s | 3,655 million | 6.7 MB |
+| face points | 7 ms per face | 113 million | 2.7 MB |
+| face finder | 2 to 5 ms | 31 million | 0.8 MB |
+
+A photo takes several runs, since small people and faces get a second look. The engine needs WebAssembly SIMD, and digi runs it in a module worker: Chrome 91, Firefox 114, Safari 16.4 or newer. Not measured on phones.
 
 ## Rebuild
 
 ```sh
 model/src/build.sh                      # needs clang and wasm-ld (18 was used)
 pip install numpy tflite
-python -I model/src/convert.py selfie_multiclass_256x256.tflite model/people.bin \
+cd model
+python -I src/convert.py selfie_multiclass_256x256.tflite people.bin --head src/scene.npz \
   --precise 1,3,5,6,8,9,11,13,14,16,18,23,24,28,33,34,38,43,44,48,53,63,73,83,93,95,100,105,110,115,117,119,121,123,124
+python -I src/convert.py face_landmarks_detector.tflite face.bin \
+  --precise 1,3,6,9,12,15,34,43,58,77,80,86,89,96,102,108,114,117,120,207,210
+python -I src/convert.py blaze_face_short_range.tflite find.bin --weights int16
 ```
 
-`convert.py --list` prints the network's operations with their numbers. The
-comments at the top of `nn.c` explain how the engine works.
+`--precise` names the operations whose weights get 16 bits instead of 8. `convert.py --list` prints the operations of a network with their numbers. The comments at the top of `nn.c` explain how the engine works.
 
-To check a change:
+To check a change to `people.bin`:
 
 ```sh
 pip install opencv-python-headless ai_edge_litert
@@ -73,16 +81,10 @@ python -I reference.py selfie_multiclass_256x256.tflite data reference.f32
 node compare.mjs ../../nn.wasm ../../people.bin data reference.f32
 ```
 
-## File format of people.bin
+## File format of the .bin files
 
 Little endian, everything 4 bytes wide unless noted.
 
-1. Header, 64 bytes: magic number `DNN1` (0x314E4E44), size of parts 1 and 2 in bytes, number of operations, input width
-   and height, output width, height and channels, arena size in bytes, place of the input picture in the arena; two floats
-   `scale` and `bias` (network input = pixel * scale + bias); four unused.
-2. One record of 80 bytes per operation, in the order of `struct Op` in `nn.c`: kind, two inputs (numbers of earlier
-   operations or -1), whether to compute all rows at once, rows per step, activation function, place in the arena, height,
-   width, channels, rows that are kept, filter height and width, stride, padding at the top and left, weight format
-   (0 float32, 1 float16, 2 int8, 3 int16), and the places of weights, scales and biases, counted from the end of part 2.
-3. The constants, each aligned to 4 bytes. Convolution weights are ordered [output channel][row][column][input channel],
-   depthwise ones [row][column][channel]. Scales and biases are float32.
+1. Header, 64 bytes: magic number `DNN1` (0x314E4E44), size of parts 1 and 2 in bytes, number of operations, input width and height, output width, height and channels, arena size in bytes, place of the input picture in the arena; two floats `scale` and `bias` (network input = pixel * scale + bias); place and size of a second, small result (the kind of scene), or 0; two unused.
+2. One record of 80 bytes per operation, in the order of `struct Op` in `nn.c`: kind, two inputs (numbers of earlier operations or -1), whether to compute all rows at once, rows per step, activation function, place in the arena, height, width, channels, rows that are kept, filter height and width, stride, padding at the top and left, weight format (0 float32, 1 float16, 2 int8, 3 int16), and the places of weights, scales and biases, counted from the end of part 2.
+3. The constants, each aligned to 4 bytes. Convolution weights are ordered [output channel][row][column][input channel], depthwise ones [row][column][channel]. Scales and biases are float32.

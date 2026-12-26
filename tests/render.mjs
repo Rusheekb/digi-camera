@@ -95,7 +95,35 @@ try {
   });
   for (const o of street) assert.ok(o.now > 75, `${o.look}: a grey street of 150 under a white sky turns into ${o.now.toFixed(0)}`);
 
+  // Leaves stay green in every look, also where they are half yellow.
+  const leaves = await page.evaluate(async () => {
+    const res = [], hue = (d, i) => {
+      const [r, g, b] = [0, 1, 2].map((j) => { const v = d[i * 4 + j] / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+      const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b), m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b), s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+      return Math.atan2(0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s, 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s) * 180 / Math.PI;
+    };
+    for (const look of ['g7x', 'night', 'sunset', 'day', 'soft', 'clean']) for (const [leaf, place] of [[[118, 122, 46], 'golden'], [[118, 122, 46], 'day'], [[96, 124, 58], 'golden']]) {
+      const r = await shoot((u, v) => { const c = person(u, v); return c === 3 ? [200, 150, 125] : c ? [60, 60, 80] : leaf; }, person, look, {}, { place: { indoors: 0, night: 0, golden: 0, day: 0, [place]: 1 } });
+      const i = 200 * r.w + 12; res.push({ look, place, leaf: leaf.join(' '), from: hue(r.before, i), to: hue(r.after, i) });
+    }
+    return res;
+  });
+  for (const o of leaves) assert.ok(o.from - o.to < 9, `${o.look}, ${o.place}: leaves of ${o.leaf} turn from ${o.from.toFixed(0)} to ${o.to.toFixed(0)} degrees, towards orange`);
+
+  // Leaves are detail, not noise. Noise on top of them is noise.
+  const noise = await page.evaluate(async () => {
+    const { noiseOf } = await import('/js/engine.js'), w = 960, h = 720; let state = 7;
+    const rnd = () => (state = (state * 16807) % 2147483647) / 2147483647, measure = (sd) => {
+      const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d'); g.fillStyle = 'rgb(60 80 40)'; g.fillRect(0, 0, w, h);
+      for (let k = 0; k < 9000; k++) { g.fillStyle = `rgb(${40 + 150 * rnd()} ${70 + 150 * rnd()} ${20 + 80 * rnd()})`; g.beginPath(); g.ellipse(rnd() * w, rnd() * h, 6 + 14 * rnd(), 5 + 5 * rnd(), rnd() * 3.14, 0, 7); g.fill(); }
+      const im = g.getImageData(0, 0, w, h); if (sd) for (let i = 0; i < w * h; i++) { const z = 255 * sd * (rnd() + rnd() + rnd() + rnd() - 2) * 1.73; for (let j = 0; j < 3; j++) im.data[i * 4 + j] += z; }
+      g.putImageData(im, 0, 0); return noiseOf(c, w, h)[0];
+    };
+    return { clean: measure(0), noisy: measure(0.015) };
+  });
+  assert.ok(noise.clean < 0.006 && noise.noisy > 0.010 && noise.noisy < 0.022, `noise in a picture of leaves: ${noise.clean.toFixed(4)}, with noise of 0.015 added: ${noise.noisy.toFixed(4)}`);
+
   assert.deepEqual(errors, [], 'no console errors');
-  console.log(`render test passed (strength 0: ${still.toFixed(2)}, blots: ${blots.toFixed(1)}, steps: ${steps.most.toFixed(2)} / ${steps.mean.toFixed(2)}, dots: ${(100 * dots).toFixed(2)}%, street: ${street.map((o) => o.now.toFixed(0)).join(' ')})`);
+  console.log(`render test passed (strength 0: ${still.toFixed(2)}, blots: ${blots.toFixed(1)}, steps: ${steps.most.toFixed(2)} / ${steps.mean.toFixed(2)}, dots: ${(100 * dots).toFixed(2)}%, street: ${street.map((o) => o.now.toFixed(0)).join(' ')}, leaves: ${Math.max(...leaves.map((o) => o.from - o.to)).toFixed(1)} degrees, noise: ${noise.clean.toFixed(4)} / ${noise.noisy.toFixed(4)})`);
 } catch (e) { failed = true; console.error(e); } finally { await app.close(); }
 process.exit(failed ? 1 : 0);

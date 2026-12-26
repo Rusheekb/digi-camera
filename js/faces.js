@@ -5,6 +5,7 @@
 const SURE = -0.85;          // raw score of the finder that is worth a closer look (30%)
 const REAL = 0.5;            // raw score of the second network: is this a face at all?
 const MOST = 8;              // faces per photo
+const ramp = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 const LIN = Float32Array.from({ length: 256 }, (_, i) => { const c = i / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
 
 // Half-size copies of a picture, so that a crop of any size can be read quickly.
@@ -151,11 +152,14 @@ export function signsOf(rgba, q) {
   sx /= n; sy /= n; sl /= n; let xx = 1e-6, xy = 0, yy = 1e-6, xl = 0, yl = 0;
   for (const i of skin) { const x = i % N - sx, y = (i >> 8) - sy, l = L[i] - sl; xx += x * x; xy += x * y; yy += y * y; xl += x * l; yl += y * l; }
   const det = Math.max(xx * yy - xy * xy, 1e-6), gx = (yy * xl - xy * yl) / det, gy = (xx * yl - xy * xl) / det, rest = skin.map((i) => L[i] - sl - gx * (i % N - sx) - gy * ((i >> 8) - sy));
-  const r25 = at(rest, 0.25), r75 = at(rest, 0.75), base = at(skin.map((i) => L[i]), 0.5), mid = tint(skin.filter((_, k) => rest[k] > r25 && rest[k] < r75));
+  const r25 = at(rest, 0.25), r75 = at(rest, 0.75), base = at(skin.map((i) => L[i]), 0.5), mid = tint(skin.filter((_, k) => rest[k] >= r25 && rest[k] <= r75));
   const inEye = eye.map((i) => L[i]), white = at(inEye, 0.8), beside = near.length > 50 ? at(near, 0.5) : base, lips = lip.length > 20 ? tint(lip) : null;
-  const open = at(inEye, 0.9) > beside - 0.3;      // no closed eyes, no sunglasses. What cannot be seen is null.
-  return [open ? beside - at(inEye, 0.08) : null, brow.length > 20 ? beside - at(brow, 0.25) : null, Math.hypot(...mid), ...mid, open ? tint(eye.filter((i) => L[i] >= white))[0] : null,
-    lips && at(lip.map((i) => L[i]), 0.5) - base, lips && lips[0] - mid[0], lips && lips[1] - mid[1], teeth.length > 60 ? at(teeth, 0.85) - base : null];
+  // How well each of them can be seen: not at all with closed eyes, with sunglasses,
+  // or when the mouth is shut or dark inside. Never a hard limit, or the light would
+  // jump when somebody laughs.
+  const open = ramp(-0.45, -0.15, at(inEye, 0.9) - beside), smile = teeth.length > 40 ? at(teeth, 0.85) - base : 0;
+  return [[beside - at(inEye, 0.08), open], brow.length > 20 ? [beside - at(brow, 0.25), 1] : [0, 0], [Math.hypot(...mid), 1], ...mid.map((x) => [x, 1]), [tint(eye.filter((i) => L[i] >= white))[0], open],
+    ...(lips ? [at(lip.map((i) => L[i]), 0.5) - base, lips[0] - mid[0], lips[1] - mid[1]].map((x) => [x, 1]) : [[0, 0], [0, 0], [0, 0]]), [smile, ramp(-0.1, 0.1, smile) * ramp(40, 160, teeth.length)]];
 }
 
 // How bright skin is under a flash next to the lens, by the direction it looks

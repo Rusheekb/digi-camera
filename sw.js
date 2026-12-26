@@ -9,8 +9,11 @@ const SHELL = ['index.html', 'css/app.css', 'js/main.js', 'js/engine.js', 'js/sh
 const STATE = 'digi-state';      // which of the caches is in use, and which one is next
 const MODEL = 'digi-model-2';    // filled and checked by js/segment.js
 
-let state = null;
-async function load() { return (state ||= (await (await (await caches.open(STATE)).match('state'))?.json()) || {}); }
+let state = null, reading = null;
+async function load() {      // one reading for all who ask at the same time: a second one would put an old state back
+  if (!state) await (reading ||= caches.open(STATE).then((c) => c.match('state')).then((r) => r?.json()).then((s) => { state = s || {}; }).finally(() => { reading = null; }));
+  return state;
+}
 async function save() { await (await caches.open(STATE)).put('state', new Response(JSON.stringify(state))); }
 
 async function get(url) {

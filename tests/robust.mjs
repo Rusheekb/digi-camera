@@ -29,6 +29,13 @@ const watchCamera = (page) => page.addInitScript(() => {
 });
 const live = (page) => page.evaluate(() => window.tracks.filter((t) => t.readyState === 'live').length);
 
+// What browsers do after half a minute without requests.
+const stopWorker = async (page) => {
+  const c = await app.browser.newBrowserCDPSession(), { targetInfos } = await c.send('Target.getTargets');
+  for (const t of targetInfos) if (t.type === 'service_worker') await c.send('Target.closeTarget', { targetId: t.targetId }).catch(() => {});
+  await c.detach(); await page.waitForTimeout(400);
+};
+
 test('the shutter stays where it is while a photo is taken', async () => {
   const { page, ctx } = await app.open(); await camera(page);
   const at = () => page.locator('#camShutter').evaluate((b) => { const r = b.getBoundingClientRect(); return [r.left, r.top, r.width].map(Math.round); });
@@ -254,11 +261,11 @@ test('an update arrives whole or not at all', async () => {
   const { createServer } = await import('node:http'), { readFile } = await import('node:fs/promises'), { join, extname } = await import('node:path'), { root } = await import('./boot.mjs');
   const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.bin': 'application/octet-stream' };
   // The new version renames something that two files share: any mixture breaks.
-  let version = 1, broken = null;
+  let version = 1, broken = null, down = false;
   const change = (path, body) => (version === 1 ? body : path === 'js/util.js' || path === 'js/main.js' || path === 'js/camera.js' || path === 'js/editor.js' || path === 'js/roll.js' ? String(body).replaceAll('toast', 'toastTwo').replaceAll("'#toastTwo'", "'#toast'") : path === 'index.html' ? String(body).replace('<title>', `<title>V${version} `) : body);
   const server = createServer(async (req, res) => {
     const path = new URL(req.url, 'http://x').pathname.replace(/^\/app\//, '') || 'index.html';
-    if (path === broken) { req.socket.destroy(); return; }
+    if (down || path === broken) { req.socket.destroy(); return; }
     try { const body = await readFile(join(root, path)); res.writeHead(200, { 'content-type': types[extname(path)] || 'text/plain', 'cache-control': 'max-age=600' }); res.end(change(path, body)); } catch { res.writeHead(404); res.end(); }
   });
   await new Promise((r) => server.listen(0, r)); const url = `http://localhost:${server.address().port}/app/#roll`;
@@ -280,6 +287,12 @@ test('an update arrives whole or not at all', async () => {
   assert.match(await start(() => page.reload()), /V2/);
   version = 3; await start(() => page.reload());      // nothing done yet: the new version starts by itself
   await page.waitForFunction(() => /V3/.test(document.title) && window.digi, null, { timeout: 15000 });
+  // A new version waits, the browser has stopped the service worker, and there is no connection.
+  await page.keyboard.press('Shift'); version = 4; await start(() => page.reload()); await page.keyboard.press('Shift');
+  await until((s) => s.next, 'the fourth version should be stored'); await page.waitForTimeout(500);
+  down = true;
+  for (let i = 0; i < 2; i++) { await stopWorker(page); assert.match(await start(() => page.reload()), /V4/, 'opens without a connection'); }
+  assert.ok(!(await stored()).next); assert.equal((await page.evaluate(() => caches.keys())).filter((k) => /^digi-app/.test(k)).length, 1);
   assert.deepEqual(errors, [], 'no mixture of versions');
   await ctx.close(); server.close();
 });
@@ -293,12 +306,11 @@ test('full storage locks nobody out, not even with an update waiting', async () 
     const from = await caches.open(now), to = await caches.open(next); for (const r of await from.keys()) await to.put(r, await from.match(r));
     await (await caches.open('digi-state')).put('state', new Response(JSON.stringify({ now, next })));
   }, [now, next]);
-  const stopWorker = async () => { const c = await app.browser.newBrowserCDPSession(), { targetInfos } = await c.send('Target.getTargets'); for (const t of targetInfos) if (t.type === 'service_worker') await c.send('Target.closeTarget', { targetId: t.targetId }).catch(() => {}); await page.waitForTimeout(400); };
   const { usage } = await page.evaluate(() => navigator.storage.estimate());
   await cdp.send('Storage.overrideQuotaForOrigin', { origin: new URL(app.url).origin, quotaSize: Math.max(1, usage - 1000) });
-  for (let i = 0; i < 2; i++) { await stopWorker(); await page.reload(); await page.waitForFunction(() => window.digi, null, { timeout: 15000 }); }
+  for (let i = 0; i < 2; i++) { await stopWorker(page); await page.reload(); await page.waitForFunction(() => window.digi, null, { timeout: 15000 }); }
   await cdp.send('Storage.overrideQuotaForOrigin', { origin: new URL(app.url).origin });
-  await stopWorker(); await page.reload(); await page.waitForFunction(() => window.digi, null, { timeout: 15000 });
+  await stopWorker(page); await page.reload(); await page.waitForFunction(() => window.digi, null, { timeout: 15000 });
   assert.equal((await stored()).now, next, 'with room again, the update is used'); assert.deepEqual((await stored()).all, [next]);
   assert.deepEqual(errors, []);
   await ctx.close();

@@ -142,7 +142,7 @@ export class Engine {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
     };
     bytes('marks', scene.marks, scene.lightW, scene.lightH); bytes('tint', scene.tint, scene.lightW, scene.lightH);
-    if (scene.face) bytes('face', scene.face, scene.w, scene.h); else bytes('face', new Uint8Array(4), 1, 1);
+    if (scene.face) bytes('face', scene.face, scene.w, scene.h); else bytes('face', new Uint8Array([128, 0, 128, 0]), 1, 1);
     this.scene = scene;
   }
 
@@ -256,7 +256,7 @@ export class Engine {
     gl.generateMipmap(gl.TEXTURE_2D);
 
     const light = {
-      uWbS: V.wbS, uWbB: V.wbB, uTinted: V.tinted, uDeepSkin: V.deepSkin, uLift: V.lift, uLess: V.less, uFlat: V.flat, uEven: V.even, uBase: S.base, uRound: V.round, uDome: V.dome, uForm: V.form, uMould: V.mould, uSheen: V.shine, uDrop: V.drop, uHold: V.hold, uLamps: V.lamps, uSpill: V.spill, uEv: V.ev,
+      uWbS: V.wbS, uWbB: V.wbB, uTinted: V.tinted, uDeepSkin: V.deepSkin, uLift: V.lift, uLess: V.less, uFlat: V.flat, uEven: V.even, uBase: S.base, uRound: V.round, uDome: V.dome, uForm: V.form, uMould: V.mould, uSheen: V.shine, uDrop: V.drop, uHold: V.hold, uAiry: V.airy, uLamps: V.lamps, uSpill: V.spill, uEv: V.ev,
     };
 
     // 2. glow (soft look only)
@@ -280,7 +280,7 @@ export class Engine {
     this.set(T.grade, {
       uNoise: this.noise.map((x) => x * 0.5), uScale: scale, uDetailLod: Math.log2(Math.max(1, 14 * scale)), uSeed: P.seed || 0, uStrength: view.original ? -1 : P.strength,
       uSharp: V.sharp * 2, uClarity: V.clarity, uGlow: V.glow, uContrast: V.contrast, uVeil: V.veil, uWhite: [V.white, V.whiteS],
-      uCastDir: V.castDir, uSkinHue: V.skinHue, uSkinH: V.skinH, uSkinSat: V.skinSat, uSkinC: V.skinC, uSat: V.sat, uVib: V.vib, uDeep: V.deep, uDusk: V.dusk, uKeepSky: V.keepSky, uWarm: V.warm, uGrain: V.grain,
+      uCastDir: V.castDir, uSkinHue: V.skinHue, uSkinH: V.skinH, uSkinSat: V.skinSat, uSkinC: V.skinC, uSat: V.sat, uVib: V.vib, uDeep: V.deep, uDusk: V.dusk, uMellow: V.mellow, uKeepSky: V.keepSky, uWarm: V.warm, uGrain: V.grain,
     });
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     return !gl.isContextLost();
@@ -289,7 +289,9 @@ export class Engine {
 
 // Standard deviation of the noise, 0..1: [everywhere, on skin]. Looks at small
 // patches at full resolution, twice (grain can be larger than a pixel), and
-// trusts the quiet ones: there, everything that varies is noise.
+// trusts the quiet ones: there, everything that varies is noise. Leaves, wood or
+// cloth can fill every patch; but noise is everywhere, so what is quiet between
+// the leaves, in blocks a quarter as wide, sets the limit.
 export function noiseOf(src, w, h, spots = []) {
   const S = 48, N = 8;
   if (w < S * 2 || h < S * 2) return [0, 0];
@@ -300,25 +302,30 @@ export function noiseOf(src, w, h, spots = []) {
   const ctx = c.getContext('2d', { willReadFrequently: true });
   at.forEach(([x, y], k) => ctx.drawImage(src, Math.round(Math.min(Math.max(x * w - S / 2, 0), w - S)), Math.round(Math.min(Math.max(y * h - S / 2, 0), h - S)), S, S, (k % N) * S, Math.floor(k / N) * S, S, S));
   const d = ctx.getImageData(0, 0, S * N, S * N).data;
-  const laplace = (g, n) => {      // Immerkaer's estimator: blind to flat areas, slopes and straight edges
-    let sum = 0;
+  // Immerkaer's estimator, blind to flat areas, slopes and straight edges: for each
+  // of the 16 blocks of a patch, and last for all of it.
+  const laplace = (g, n) => {
+    const sum = new Float32Array(17), count = new Float32Array(17), b = n / 4;
     for (let y = 1; y < n - 1; y++) for (let x = 1; x < n - 1; x++) {
-      const k = y * n + x;
-      sum += Math.abs(g[k - n - 1] + g[k - n + 1] + g[k + n - 1] + g[k + n + 1] - 2 * (g[k - n] + g[k + n] + g[k - 1] + g[k + 1]) + 4 * g[k]);
+      const k = y * n + x, q = Math.floor(y / b) * 4 + Math.floor(x / b);
+      sum[q] += Math.abs(g[k - n - 1] + g[k - n + 1] + g[k + n - 1] + g[k + n + 1] - 2 * (g[k - n] + g[k + n] + g[k - 1] + g[k + 1]) + 4 * g[k]); count[q]++;
     }
-    return sum / ((n - 2) * (n - 2)) * Math.sqrt(Math.PI / 2) / 6;
+    for (let q = 0; q < 16; q++) { sum[16] += sum[q]; count[16] += count[q]; }
+    return sum.map((v, q) => v / count[q] * Math.sqrt(Math.PI / 2) / 6);
   };
-  const g = new Float32Array(S * S), half = new Float32Array(S * S / 4), everywhere = [], skin = [];
+  const usable = (light) => light >= 0.05 && light <= 0.94;
+  const g = new Float32Array(S * S), half = new Float32Array(S * S / 4), everywhere = [], between = [], skin = [];
   at.forEach((_, k) => {
-    const ox = (k % N) * S, oy = Math.floor(k / N) * S; let mean = 0;
-    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) { const p = ((oy + y) * S * N + ox + x) * 4, v = (d[p] * 0.25 + d[p + 1] * 0.65 + d[p + 2] * 0.10) / 255; g[y * S + x] = v; mean += v; }
-    mean /= S * S; if (mean < 0.05 || mean > 0.94) return;
+    const ox = (k % N) * S, oy = Math.floor(k / N) * S, mean = new Float32Array(16); let all = 0;
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) { const p = ((oy + y) * S * N + ox + x) * 4, v = (d[p] * 0.25 + d[p + 1] * 0.65 + d[p + 2] * 0.10) / 255; g[y * S + x] = v; mean[(y >> 2) / 3 << 2 | (x >> 2) / 3] += v / 144; all += v / (S * S); }
     for (let y = 0; y < S / 2; y++) for (let x = 0; x < S / 2; x++) { const p = y * 2 * S + x * 2; half[y * S / 2 + x] = (g[p] + g[p + 1] + g[p + S] + g[p + S + 1]) / 4; }
-    (k < 48 ? everywhere : skin).push(Math.max(laplace(g, S), laplace(half, S / 2)));
+    const fine = laplace(g, S), coarse = laplace(half, S / 2);
+    if (usable(all)) (k < 48 ? everywhere : skin).push(Math.max(fine[16], coarse[16]));
+    if (k < 48) for (let q = 0; q < 16; q++) { const v = Math.max(fine[q], coarse[q]); if (usable(mean[q]) && v > 0.0003) between.push(v); }
   });
-  const quiet = (list, q) => (list.length < 3 ? 0 : Math.min(list.sort((a, b) => a - b)[Math.floor(list.length * q)], 0.08));
+  const quiet = (list, q, least = 3) => (list.length < least ? 0 : Math.min(list.sort((a, b) => a - b)[Math.floor(list.length * q)], 0.08));
   // Skin varies because it is skin: it is never much noisier than the rest.
-  const all = quiet(everywhere, 0.12);
+  const all = Math.min(quiet(everywhere, 0.12), 1.5 * quiet(between, 0.02, 30));
   return [all, Math.min(Math.max(all, quiet(skin, 0.25)), 1.4 * all + 0.0015)];
 }
 

@@ -113,7 +113,7 @@ uniform sampler2D uImg, uLight, uMarks, uTint, uFace;
 uniform vec3 uWbS, uWbB;
 uniform vec2 uDome;           // fall-off toward the edges of the skin: strength, and where it is zero
 uniform vec2 uEven;           // how far darker and brighter parts of the body are brought to the light on the face
-uniform float uBase, uTinted, uDeepSkin, uLift, uLess, uFlat, uRound, uForm, uMould, uSheen, uDrop, uHold, uLamps, uSpill, uEv;
+uniform float uBase, uTinted, uDeepSkin, uLift, uLess, uFlat, uRound, uForm, uMould, uSheen, uDrop, uHold, uAiry, uLamps, uSpill, uEv;
 
 vec3 toLin(vec3 c){ return mix(c/12.92, pow((c+0.055)/1.055, vec3(2.4)), step(0.04045, c)); }
 vec3 toGam(vec3 c){ return mix(c*12.92, 1.055*pow(max(c, 0.0), vec3(1.0/2.4))-0.055, step(0.0031308, c)); }
@@ -145,13 +145,14 @@ struct Spot {
   vec4 map;       // light compared with the face (ln), brightness of the skin around here (ln), reach of the flash (below 0: sky), fall-off toward the edges of the body
   vec4 marks;     // lamps, how squarely skin faces the camera, less light for this person, how bright they were (logit units)
   vec4 face;      // faces whose shape is known: the light that is missing here, how far to go by that, lips, where it shines
+  float blond;    // light hair, however dark it may be here: it lies in the shade
   vec2 tint;      // where the light on the skin has another colour than on the face: that colour
   float vague;    // the outline of the person is not to be trusted
   float pale;     // bright things here have no colour of their own
 };
 Spot spotAt(vec2 s){
   vec4 k = texture(uMarks, s), f = texture(uFace, s), t = texture(uTint, s);
-  return Spot(texture(uLight, s), vec4(k.rg, (k.ba*255.0 - 128.0)/60.0), vec4((f.r*255.0 - 128.0)/127.0, f.gba), (t.rg*255.0 - 128.0)/400.0, t.b, t.a);
+  return Spot(texture(uLight, s), vec4(k.rg, (k.ba*255.0 - 128.0)/60.0), vec4((f.r*255.0 - 128.0)/127.0, f.g, max(f.b*255.0 - 128.0, 0.0)/127.0, f.a), max(128.0 - f.b*255.0, 0.0)/128.0, (t.rg*255.0 - 128.0)/400.0, t.b, t.a);
 }
 // Skin takes all of the flash. Black hair and dark clothes take little and stay
 // black, white clothes do not burn. Brown and blonde hair is lit where it lies
@@ -161,7 +162,7 @@ float takes(float L, float rel, float skin, float hair, float rich, float light)
   float dark = smoothstep(-2.9, -0.35, rel);
   float cloth = (0.20 + 0.72*dark)*(1.0 - 0.65*smoothstep(0.60, 0.85, L))*(1.0 - 0.45*uDeepSkin*smoothstep(0.0, 1.2, rel));
   cloth /= 1.0 + light*cloth/mix(1.1, 8.0, dark*dark*dark);
-  float black = (0.12 + 0.60*dark)*(1.0 - 0.6*smoothstep(0.24, 0.72, L)), brown = mix(0.95, 0.20, smoothstep(0.15, 0.50, L));
+  float black = (0.12 + 0.60*dark)*(1.0 - 0.6*smoothstep(0.24, 0.72, L)), brown = mix(0.95, mix(0.20, 0.65, smoothstep(0.7, 1.5, uLift)), smoothstep(0.15, 0.50, L));
   return mix(cloth*(1.0-hair) + black*(hair-rich) + brown*rich, 1.0, skin);
 }
 // The camera under-exposes the room and the flash tops the person up; behind
@@ -180,11 +181,11 @@ vec2 relight(float L, float person, float skin, float hair, float rich, Spot at,
   subj += (0.3 + 0.7*guess)*uForm*skin*form*(form > 0.0 ? 1.0 : 0.7);
   subj -= 0.45*known*skin*max(subj, 0.0)*smoothstep(0.35, 0.90, -form)*(1.0 - at.face.b);      // brows, lashes, nostrils swallow the light
   float gloss = uSheen*skin*smoothstep(-0.20, 0.70, form)*mix(smoothstep(uDome.y - 0.35, uDome.y, at.marks.g), at.face.a, known);     // forehead, nose, cheekbones, shoulders catch it. A gentle slope: a steep one turns soft shading into pale patches
-  subj += mix(0.80, 1.40, known)*gloss + uSheen*clamp(hp*8.0, 0.0, 0.6)*mix(0.7 - 0.25*hair, 0.7, skin);
+  subj += mix(0.57, 1.40, known)*gloss + uSheen*clamp(hp*8.0, 0.0, 0.6)*mix(0.7 - 0.25*hair, 0.7, skin);
   float m = exp(-uDrop), back = log(mix(m, max(exp(uLift), m), uSpill*max(at.map.z, 0.0)));
-  if(back < 0.0) back *= 1.0 - max(uLamps*at.marks.r, uHold*at.pale*smoothstep(0.68, 0.94, L));      // a lamp is far brighter than it looks: it stays bright. White walls stay white
+  if(back < 0.0) back *= 1.0 - max(max(uLamps*at.marks.r, uHold*at.pale*smoothstep(0.68, 0.94, L)), uAiry*max(-at.map.z, 0.0));      // a lamp is far brighter than it looks: it stays bright. White walls stay white, and a sunny day stays sunny
   float x = log(y/(1.0-y)) + mix(back, subj, person) + uEv;
-  return vec2(pow(1.0/(1.0+exp(-x)), 1.0/3.0), gloss*person);
+  return vec2(pow(1.0/(1.0+exp(-x)), 1.0/3.0), gloss*person*mix(0.3, 1.0, known));      // on arms it is broad, and broad and white is chalk
 }
 // Keep the flash off the first pixels of background: a dark fringe goes
 // unnoticed, a bright one looks like a cut-out.
@@ -211,7 +212,7 @@ uniform vec2 uNoise;
 uniform float uSharp, uClarity, uGlow, uContrast;
 uniform vec2 uVeil, uWhite;      // haze to remove (linear light) and white point: background, person
 uniform vec3 uCastDir;           // where a colour cast on the person came from, and how strong it was
-uniform float uSkinHue, uSkinH, uSkinSat, uSkinC, uSat, uVib, uDeep, uDusk, uKeepSky, uWarm, uGrain;
+uniform float uSkinHue, uSkinH, uSkinSat, uSkinC, uSat, uVib, uDeep, uDusk, uMellow, uKeepSky, uWarm, uGrain;
 
 // Average brightness nearby, for local contrast. Leaves out whatever is much
 // brighter or darker than this pixel, or the sky would glow around a dark head.
@@ -254,17 +255,17 @@ void main(){
   float noise = mix(uNoise.x, uNoise.y, person), fine = clamp(core(l0-l1, 0.006 + 1.5*noise), -0.07, 0.07), mid = clamp(core(l0-wide, 0.012 + noise), -0.14, 0.14);
 
   // --- light
-  vec3 lab = toLab(toLin(px.rgb), mix(mix(uWbB, vec3(1.0), max(0.75*lamp, uKeepSky*min(1.6*sky, 1.0))), uWbS*gainFor(uTinted*max(skin, at.face.g*(1.0-hair))*at.tint), person));      // the whites of the eyes were lit by the same lamp
+  vec3 bare = toLab(toLin(px.rgb), vec3(1.0)); float grey = length(bare.yz)/max(bare.x, 0.05);
+  vec3 lab = toLab(toLin(px.rgb), mix(mix(uWbB, vec3(1.0), max(0.75*lamp, uKeepSky*min(1.6*sky, 1.0))), uWbS*gainFor(uTinted*max(skin, at.face.g*(1.0-hair))*(1.0 - smoothstep(0.24, 0.34, grey))*at.tint), person));      // the whites of the eyes were lit by the same lamp. Red nails have lost no warmth
   lab.yz -= uCastDir.xy*min(dot(lab.yz, uCastDir.xy), 0.0)*person*(1.0 - smoothstep(0.22, 0.48, lab.x))*mix(uCastDir.z, 1.0, hair*min(4.0*uCastDir.z, 1.0));   // no blue shadows and no navy hair after removing orange light
   // What was white or grey in the photo is not given a colour by all this: not
   // white cloth when the skin next to it is made warmer, not a wall or a cloud.
-  vec3 bare = toLab(toLin(px.rgb), vec3(1.0));
-  float grey = length(bare.yz)/max(bare.x, 0.05), plain = (1.0-skin)*(1.0-hair)*(1.0 - smoothstep(0.022, 0.050, grey))*smoothstep(0.25, 0.50, bare.x);
+  float plain = (1.0-skin)*(1.0-hair)*(1.0 - smoothstep(0.022, 0.050, grey))*smoothstep(0.25, 0.50, bare.x);
   if(plain > 0.0){ vec2 way = bare.yz/max(length(bare.yz), 1e-5); lab.yz = mix(lab.yz, way*clamp(dot(lab.yz, way), 0.0, grey*lab.x), plain); }
   float L0 = max(lab.x, 0.004);
-  float Ld = max(L0 + uSharp*mix(mix(1.0, 0.75, person), 0.55, skin)*fine + uClarity*mix(mix(1.0, 0.45, min(uDrop, 1.0)), mix(1.0, 0.5, skin), person)*mid*(1.0 - 0.8*smoothstep(0.04, 0.13, abs(mid))), 0.0);   // texture, not outlines: no halos
+  float Ld = max(L0 + uSharp*mix(mix(1.0, 0.75, person), 0.55, skin)*fine + uClarity*mix(mix(1.0, 0.45, min(uDrop, 1.0))*(1.0 - 0.8*min(sky, 1.0)), mix(1.0, 0.5, skin), person)*mid*(1.0 - 0.8*smoothstep(0.04, 0.13, abs(mid))), 0.0);   // texture, not outlines: no halos. Clouds stay soft
   float form = clamp(3.0*log(L0) + 2.2*log((wide+0.01)/(l0+0.01)) - uBase - at.marks.a - at.map.x, -0.9, 0.9);
-  float rich = hair*smoothstep(0.07, 0.17, length(lab.yz)/max(L0, 0.05))*smoothstep(0.08, 0.18, L0);      // the colour of black is noise
+  float rich = hair*max(smoothstep(0.07, 0.17, length(lab.yz)/max(L0, 0.05))*smoothstep(0.08, 0.18, L0), at.blond*smoothstep(0.03, 0.12, L0));      // the colour of black is noise
   vec2 lit = relight(Ld, person, skin, hair, rich, at, form, max(mid, 0.0));
   float L = lit.x;
   // On the outline of a person every pixel is a mixture of both sides. The mask
@@ -304,6 +305,8 @@ void main(){
   float C = length(lab.yz)*L/L0;
   float h = dot(lab.yz, lab.yz) > 1e-12 ? atan(lab.z, lab.y) : 0.0; if(h < 0.0) h += 6.2831853;      // atan(0, 0) is undefined
   if(max(skin, hair) > 0.01 && h > 3.8) h -= 6.2831853;                             // mauve shadows are just below red
+  float h0 = grey > 0.02 ? atan(bare.z, bare.y) : 0.0;
+  h = mix(h, min(h, h0 + 0.04), person*(1.0-skin)*smoothstep(1.0, 1.2, h0)*(1.0 - smoothstep(1.8, 2.0, h0)));      // yellow in the photo is not green without the lamp
   // Only what has the colour of skin is treated as skin. A bracelet or a blue
   // light on the cheek keeps its colour, and so do lips and a red phone.
   float off = h - uSkinH + uSkinHue, cs = C/max(L, 0.05);
@@ -333,13 +336,13 @@ void main(){
   float brown = uStrength*hair*smoothstep(-1.6, -0.6, h)*(1.0 - smoothstep(1.3, 1.9, h))*smoothstep(0.002, 0.008, C);
   h += 0.7*brown*max(0.80-h, 0.0)*(1.0 - smoothstep(0.05, 0.09, C));
   C *= 1.0 + 0.30*brown*(1.0 - smoothstep(0.03, 0.07, C));
-  h -= 0.80*uStrength*hair*clamp(h - 1.08, 0.0, 0.8)*(1.0 - smoothstep(2.2, 2.6, h));      // blonde is golden, not green
+  h -= 0.80*uStrength*hair*clamp(h - 1.25, 0.0, 0.7)*(1.0 - smoothstep(2.2, 2.6, h));      // blonde is golden: neither green nor ginger
   // Black hair, beards and clothes stay black: lifted shadows turn violet.
   C *= 1.0 - 0.65*uStrength*person*band(h < 0.0 ? h + 6.2831853 : h, 5.3, 0.75)*(1.0 - smoothstep(0.16, 0.36, L));
   float back = 1.0-skin;
   float green = band(h, 2.15, 0.50)*back, blue = band(h, 4.40, 0.60)*back;
   h += green*0.12*uDeep;                                       // grass and leaves: deeper, less yellow
-  h -= back*(1.0-person)*smoothstep(1.15, 1.50, h)*(1.0 - smoothstep(1.9, 2.3, h))*mix(0.20, 0.75, uKeepSky*max(sky, 0.5))*(1.0 - smoothstep(0.66, 0.90, L))*(h - 1.15);      // a gold that gets darker turns orange, not mustard
+  h -= back*(1.0-person)*smoothstep(1.15, 1.50, h)*(1.0 - smoothstep(1.55, 1.85, h))*mix(0.20, 0.75, uKeepSky*max(sky, 0.5))*smoothstep(0.03, 0.08, cs)*(1.0 - smoothstep(0.66, 0.90, L))*(h - 1.15);      // a gold that gets darker turns orange, not mustard. Leaves stay green, and so does the sea
   h += 0.15*uKeepSky*sky*band(h, 4.0, 0.35);                             // an evening sky is blue, not turquoise
   L *= 1.0 - uDeep*(green*0.55 + blue*0.70)*min(C, 0.16);
   C *= 1.0 - uDeep*green*0.12;
@@ -347,6 +350,8 @@ void main(){
   C *= 1.0 + uDusk*sky*smoothstep(0.004, 0.020, C)*(1.0 - smoothstep(0.10, 0.22, C/max(L, 0.05)));      // ... and so does an evening sky
   C *= 1.0 + 0.15*min(uDrop, 1.6)*(1.0-person)*(1.0 - lamp)*(1.0 - smoothstep(0.10, 0.25, C/max(L, 0.05)));      // darker walls look greyer than they are
   C *= 1.0 + uVib*back*(1.0 - smoothstep(0.02, 0.20, C));
+  float amber = uMellow*(1.0-person)*(1.0-lamp)*(1.0-sky)*smoothstep(0.40, 0.65, h)*(1.0 - smoothstep(1.5, 1.9, h))*(1.0 - smoothstep(0.35, 0.60, L)), much = C/max(L, 0.05) - 0.14;
+  if(much > 0.0) C = mix(C, L*(0.14 + 0.09*(1.0 - exp(-much/0.09))), amber);      // a dim room in lamplight is brown, not orange: the lamps carry the colour
   // Richer, never loud: how much colour may be added to what is there. A sky may
   // gain the most, clothes hardly any.
   float had = length(lab.yz)*L/L0, gain = C/max(had, 1e-4), most = mix(mix(0.40, mix(1.0, 1.7, blue), sky), 0.12, person);
@@ -355,7 +360,7 @@ void main(){
   if(C > knee) C = mix(C, max(knee + (top-knee)*(1.0 - exp((knee-C)/(top-knee))), min(C, had)), sky);
   C *= uSat*(1.0 - mix(0.60, 0.35, skin)*(1.0-0.7*max(lamp, sky))*uStrength*smoothstep(0.78, 1.0, L));
   C *= 1.0 - 0.55*uStrength*person*back*smoothstep(0.62, 0.82, L)*(1.0 - smoothstep(0.035, 0.075, C/max(L, 0.05)));      // white clothes are white
-  C *= 1.0 - 0.45*min(lit.y, 1.0);                                       // gloss is white light
+  C *= 1.0 - 1.1*min(lit.y, 0.6);                                        // gloss is white light
 
   // --- tone
   float v = mix(uVeil.x, uVeil.y, person)*(1.0 - 0.8*rich), e = min(0.1*v, 0.0008), y = L*L*L - v;

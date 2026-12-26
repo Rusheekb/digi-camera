@@ -20,7 +20,7 @@ export const BASE = {
   dusk: 0,         // treat any sky as an evening sky: keep its colours and make them richer
   warm: 0,         // manual warmth
   tan: 0.5,        // depth of skin colour
-  shine: 0.5,      // specular highlights on skin and hair
+  shine: 0.7,      // specular highlights on skin and hair
   smooth: 0.32,    // skin smoothing
   clean: 0.5,      // noise and compression clean-up away from the subject
   contrast: 0.18,  // S-curve

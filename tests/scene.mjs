@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { analyse, plan, CLASSES } from '../js/scene.js';
 import { LOOKS, BASE, TOOLS, lookParams } from '../js/looks.js';
+import { signsOf } from '../js/faces.js';
 
 let state = 1;
 const rnd = () => (state = (state * 16807) % 2147483647) / 2147483647;
@@ -87,4 +88,8 @@ for (const deep of [0, 0.5, 1]) {
 const drop = (place, look = 'g7x') => { state = 5; return plan(check(`background ${place}`, photo({ back: [150, 150, 160], cloth: [120, 40, 60] }), { place: PLACES[place] }), lookParams(look)).drop; };
 assert.ok(drop('indoors') > drop('day') + 0.2 && drop('day') > 0.1, `background indoors ${drop('indoors').toFixed(2)}, outdoors ${drop('day').toFixed(2)}`);
 assert.ok(drop('night', 'night') > drop('night') + 0.5, 'the Night look should be darker');
+// A face of one flat colour (a drawing, a mask) gives numbers as well.
+const flat = signsOf(new Uint8Array(256 * 256 * 4).fill(150), Float32Array.from({ length: 478 * 3 }, () => 40 + 176 * rnd()));
+assert.ok(flat?.flat().every(Number.isFinite), `signs of a flat face: ${flat}`);
+
 console.log('scene test passed');
