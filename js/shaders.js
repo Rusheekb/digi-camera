@@ -373,7 +373,7 @@ void main(){
     float own = C/max(L, 0.05), col = mix(min(own, length(near.yz)/max(near.x, 0.05)), own, smoothstep(0.060, 0.085, own));      // stripes and prints are no creases
     C *= 1.0 - 0.50*uStrength*person*back*smoothstep(0.62, 0.82, L)*(1.0 - smoothstep(0.028, 0.072, col));
   }
-  C *= 1.0 - 0.48*uSheen*skin*person*mix(0.5, 1.0, at.face.g)*smoothstep(uPeak - 0.03, uPeak + 0.06, L);      // shine is white light. Only the brightest places on the skin are pale: anywhere else that is a grey smear
+  C = mix(C, min(C, uSkinC*max(1.0 - 0.4*uSheen, 0.7)), min(2.0*uSheen, 1.0)*tone*person*mix(0.5, 1.0, at.face.g)*smoothstep(uPeak - 0.03, uPeak + 0.06, L));      // shine is white light. Only the brightest places on the skin are pale: anywhere else that is a grey smear
 
   // --- tone
   float v = mix(uVeil.x, uVeil.y, person)*(1.0 - 0.8*rich), e = min(0.1*v, 0.0008), y = L*L*L - v;
