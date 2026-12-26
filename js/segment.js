@@ -11,8 +11,12 @@ export const FILES = { people: ['people.bin', 4280624], find: ['find.bin', 22210
 const EMPTY = 0.004;            // share of the frame below which there is nobody
 const STALL = 15000;            // ms without any data for any of the files after which the download is given up
 
-// The whole file, from this device if it is there. line: { signal, alive }.
-async function fetchBytes(name, size, line, onProgress) {
+// All downloads share one line: they are given up together, when none of them moves.
+let line = new AbortController(), timer = 0;
+const alive = () => { clearTimeout(timer); timer = setTimeout(() => { line.abort(); line = new AbortController(); }, STALL); };
+
+// The whole file, from this device if it is there.
+async function fetchBytes(name, size, onProgress) {
   const url = new URL(name, HERE).href;
   let cache = null;
   try {
@@ -29,7 +33,7 @@ async function fetchBytes(name, size, line, onProgress) {
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
-        line.alive(); parts.push(value); got += value.length; onProgress(got);
+        alive(); parts.push(value); got += value.length; onProgress(got);
       }
       out = new Uint8Array(got); for (const p of parts) { out.set(p, at); at += p.length; }
     } else out = new Uint8Array(await res.arrayBuffer());
@@ -40,16 +44,20 @@ async function fetchBytes(name, size, line, onProgress) {
   throw new Error(`${name}: not the right file`);
 }
 
+const got = {}, under = {};      // by file: bytes so far, and the download that is under way
+
+// When one file fails, the next try takes over the downloads of the others.
 export async function loadNets(onProgress) {
-  const all = Object.values(FILES).reduce((sum, [, size]) => sum + size, 0), got = {}, stop = new AbortController(); let timer = 0;
-  const line = { signal: stop.signal, alive: () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(), STALL); } };
-  const part = (name) => (bytes) => { got[name] = bytes; onProgress?.(Math.min(1, Object.values(got).reduce((a, b) => a + b, 0) / all)); };
-  line.alive();
-  try {
-    const wasm = fetchBytes('nn.wasm', 0, line, () => {});      // belongs to nn.js: same version
-    const nets = await Promise.all(Object.entries(FILES).map(async ([name, [file, size]]) => { const bytes = await fetchBytes(file, size, line, part(name)); return [name, await createNet(await wasm, bytes)]; }));
-    return Object.fromEntries(nets);
-  } finally { clearTimeout(timer); }
+  const all = Object.values(FILES).reduce((sum, [, size]) => sum + size, 0);
+  const get = (file, size) => under[file] ||= fetchBytes(file, size, (bytes) => {
+    if (size) { got[file] = bytes; onProgress?.(Math.min(1, Object.values(got).reduce((a, b) => a + b, 0) / all)); }
+  }).finally(() => { under[file] = null; });
+  alive();
+  const wasm = get('nn.wasm', 0);      // belongs to nn.js: same version
+  wasm.catch(() => {});      // when all of them fail, one report is enough
+  const nets = await Promise.all(Object.entries(FILES).map(async ([name, [file, size]]) => { const bytes = await get(file, size); return [name, await createNet(await wasm, bytes)]; }));
+  clearTimeout(timer);      // but not after a failure: the others may still be on their way
+  return Object.fromEntries(nets);
 }
 
 // Area-average (or, when enlarging, bilinear) copy of a part of an RGBA picture.

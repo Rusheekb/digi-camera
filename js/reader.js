@@ -17,7 +17,8 @@ export class Reader {
     this.onready = null;
     this.worker = null;
     this.tries = 0;
-    this.missed = 0;         // failed downloads in a row
+    this.missed = 0;         // how often it has failed and is tried again by itself
+    this.timer = 0;
     this.began = 0;
   }
 
@@ -56,18 +57,26 @@ export class Reader {
     if (!this.worker) { this.state = 'failed'; return Promise.resolve(false); }
     this.loading ||= (async () => {
       this.state = 'loading'; this.began = performance.now(); this.onchange?.();
-      try { await this.call({ type: 'load' }); this.state = 'ready'; this.missed = 0; } catch (e) { console.warn('people finder:', e.message); this.state = 'failed'; this.missed++; }
+      try { await this.call({ type: 'load' }); this.state = 'ready'; } catch (e) { console.warn('people finder:', e.message); this.state = 'failed'; }
       this.loading = null;
       this.onchange?.();
-      if (this.state === 'ready') this.onready?.();
-      else if (this.missed <= PAUSES.length) setTimeout(() => this.load(), PAUSES[this.missed - 1]);      // the photo on the screen still wants its flash
+      if (this.state === 'ready') { clearTimeout(this.timer); this.timer = this.missed = 0; this.onready?.(); }
+      else if (!this.timer && this.missed < PAUSES.length) this.timer = setTimeout(() => this.again(), PAUSES[this.missed++]);      // the photo on the screen still wants its flash
       return this.state === 'ready';
     })();
     return this.loading;
   }
 
+  /** Try once more: some time has passed or, afresh, the connection is back and no earlier failure counts. */
+  again(afresh = false) {
+    clearTimeout(this.timer); this.timer = this.tries = 0;
+    if (afresh) this.missed = 0;
+    return this.load();
+  }
+
   /** Like load(), but does not wait for ever: the download goes on behind the scenes. */
   soon(ms = 8000) {
+    this.tries = Math.min(this.tries, TRIES - 1);      // a new photo is worth one more try
     const again = this.missed > 0, loaded = this.load(), left = again ? 1000 : this.began + ms - performance.now();
     return Promise.race([loaded, sleep(Math.max(left, 0)).then(() => false)]);
   }
