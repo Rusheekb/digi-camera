@@ -5,6 +5,7 @@ import { LOOKS, TOOLS, lookById, lookParams } from './looks.js';
 import { $, toast, busy, pref, setPref, nextFileName, loadImage, toCanvas, finishPhoto, drawDateStamp, fitFrame, previewSize, canShare, share, download, isTouch } from './util.js';
 
 const PREVIEW_EDGE = 1600;
+const KEEP = 6;          // previews held in memory: phones limit the total size of all canvases
 const CROPS = [
   { label: 'Original', a: () => null },
   { label: '4:3', a: (land) => (land ? 4 / 3 : 3 / 4) },
@@ -24,7 +25,10 @@ export class EditorView {
     this.af = $('#edAf');
     this.items = [];
     this.index = -1;
-    this.lookId = lookById(pref('edLook', 'flash')).id;
+    this.recent = [];                    // items with a preview, the one used last at the end
+    this.queue = Promise.resolve();      // photos are read one after the other
+    this.saved = false;                  // everything in view has been saved
+    this.lookId = lookById(pref('edLook', 'g7x')).id;
     this.params = lookParams(this.lookId);
     this.tool = TOOLS[0];
     this.crop = CROPS[0];
@@ -58,22 +62,24 @@ export class EditorView {
 
     // Hold to compare with the original.
     const cmp = $('#edCompare');
-    const hold = (on) => { this.comparing = on; $('#edBadge').hidden = !on; this.renderSoon(); };
+    const hold = (on) => { this.comparing = on; this.renderSoon(); };
     cmp.addEventListener('pointerdown', (e) => { cmp.setPointerCapture(e.pointerId); hold(true); });
     for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) cmp.addEventListener(ev, () => hold(false));
     cmp.addEventListener('keydown', (e) => { if (e.code === 'Space' || e.code === 'Enter') hold(true); });
     cmp.addEventListener('keyup', () => hold(false));
     cmp.addEventListener('contextmenu', (e) => e.preventDefault());
 
-    // Tap the subject to aim the flash.
+    // People are lit automatically. Tap anything else (a pet, a drink) to light
+    // it as well; tap it again to undo.
     this.frame.addEventListener('pointerdown', (e) => {
       const it = this.item;
       if (!it || e.target.closest('button')) return;
       const r = this.frame.getBoundingClientRect(), c = this.cropFor(it);
-      it.fx = c.x + ((e.clientX - r.left) / r.width) * c.w;
-      it.fy = c.y + ((e.clientY - r.top) / r.height) * c.h;
-      this.placeAf(true);
-      this.renderSoon();
+      const at = { x: c.x + ((e.clientX - r.left) / r.width) * c.w, y: c.y + ((e.clientY - r.top) / r.height) * c.h };
+      const again = it.aim && Math.hypot(at.x - it.aim.x, at.y - it.aim.y) < 0.08;
+      it.aim = again ? null : at;
+      this.placeAf(at);
+      this.read(it);
     });
 
     addEventListener('resize', () => { this.layout(); this.renderSoon(); });
@@ -100,17 +106,21 @@ export class EditorView {
     if (!files.length) return;
     busy(files.length > 1 ? `Loading ${files.length} photos…` : 'Loading…');
     let failed = 0;
-    const first = this.items.length;
-    for (const f of files) {
+    const added = [];
+    for (const file of files) {
       try {
-        const img = await loadImage(f);
-        const w = img.naturalWidth, h = img.naturalHeight;
-        const preview = toCanvas(img, w, h, PREVIEW_EDGE);
-        const item = { img, w, h, preview, fx: 0.5, fy: 0.42, thumb: toCanvas(preview, preview.width, preview.height, 120).toDataURL('image/jpeg', 0.7) };
-        this.items.push(item);
-        this.findFace(item);
+        const img = await loadImage(file), w = img.naturalWidth, h = img.naturalHeight, preview = toCanvas(img, w, h, PREVIEW_EDGE);
+        const it = { file, w, h, preview, aim: null, scene: null, thumb: toCanvas(preview, preview.width, preview.height, 120).toDataURL('image/jpeg', 0.7) };
+        added.push(it);
+        if (added.length > KEEP) this.drop(it);
       } catch { failed++; }
     }
+    if (added.length) {
+      if (this.saved) { for (const it of this.recent) this.drop(it); this.recent = []; this.items = []; }   // a new batch
+      this.saved = false;
+    }
+    const first = this.items.length;
+    this.items.push(...added);
     busy(null);
     if (failed) toast(failed === files.length ? 'Those files couldn\'t be opened as images.' : `${failed} file${failed > 1 ? 's' : ''} couldn't be opened.`);
     if (this.items.length > first) {
@@ -118,20 +128,45 @@ export class EditorView {
       $('#editor').hidden = false;
       this.buildStrip();
       this.select(first);
+      for (const it of added) {
+        if (it.preview) this.keep(it);
+        if (!it.turn) it.ready = this.queue = this.queue.then(() => (it.turn ? it.ready : this.read(it)));      // unless opened meanwhile
+      }
     }
   }
 
-  // Aim the flash at the largest face when the browser can find one.
-  async findFace(item) {
-    if (!('FaceDetector' in window)) return;
-    try {
-      const faces = await new FaceDetector({ fastMode: true }).detect(item.preview);
-      if (!faces.length) return;
-      const f = faces.reduce((a, b) => (a.boundingBox.width * a.boundingBox.height > b.boundingBox.width * b.boundingBox.height ? a : b)).boundingBox;
-      item.fx = (f.x + f.width / 2) / item.preview.width;
-      item.fy = (f.y + f.height / 2) / item.preview.height;
-      if (item === this.item) { this.placeAf(); this.renderSoon(); }
-    } catch { /* detector unavailable */ }
+  // Previews of photos that have not been looked at for a while are dropped, and
+  // made again from the file when they are needed.
+  async previewOf(it) {
+    if (!it.preview) {
+      it.making ||= loadImage(it.file).then((img) => { it.preview = toCanvas(img, it.w, it.h, PREVIEW_EDGE); }).finally(() => { it.making = null; });
+      await it.making;
+    }
+    this.keep(it);
+    return it.preview;
+  }
+
+  keep(it) {
+    this.recent = [...this.recent.filter((x) => x !== it), it];
+    while (this.recent.length > KEEP) this.drop(this.recent.splice(this.recent[0] === this.item ? 1 : 0, 1)[0]);
+  }
+
+  drop(it) {
+    if (it.preview) it.preview.width = it.preview.height = 0;      // frees the memory now, not some time later
+    it.preview = null;
+  }
+
+  // Find the people and the light in a photo. The photo shows as it is until then.
+  read(it) {
+    const turn = it.turn = (it.turn || 0) + 1;
+    return (it.ready = (async () => {
+      const found = await this.app.reader.load(), p = await this.previewOf(it);
+      const scene = await this.app.reader.read(p, p.width, p.height, { aim: it.aim });
+      if (turn !== it.turn) return it.ready;      // tapped again meanwhile
+      it.scene = scene;
+      if (!found && !this.warned) { this.warned = true; toast('Couldn\'t load the part that finds people, so there is no flash effect. Check your connection, or update your browser, and add the photo again.', 5000); }
+      if (it === this.item) { this.app.sourceOwner = null; this.renderSoon(); }
+    })().catch((e) => { console.error(e); if (it === this.item) toast('That photo couldn\'t be read. Try adding it again.'); }));
   }
 
   buildStrip() {
@@ -149,18 +184,19 @@ export class EditorView {
 
   select(i) {
     this.index = i;
+    if (this.item.preview) this.keep(this.item);
+    if (!this.item.turn) this.read(this.item);      // ahead of the others in the queue
     this.app.sourceOwner = null;
     [...$('#edStrip').children].forEach((b, n) => b.setAttribute('aria-pressed', n === i));
     this.layout();
-    this.placeAf();
     this.renderSoon();
   }
 
-  setLook(id) {
+  setLook(id, quiet) {
     this.lookId = id;
     setPref('edLook', id);
     this.params = lookParams(id);
-    toast(lookById(id).hint, 1600);
+    if (!quiet) toast(lookById(id).hint, 1600);
     this.sync();
     this.renderSoon();
   }
@@ -179,23 +215,28 @@ export class EditorView {
     $('#edStamp').setAttribute('aria-pressed', this.stamp);
   }
 
-  cropFor(it) { return cropFor(it.w, it.h, this.crop.a(it.w >= it.h), 1); }
-
-  // Engine parameters for an item: flash point converted from photo to crop space.
-  paramsFor(it, crop) {
-    return { ...this.params, flashX: (it.fx - crop.x) / crop.w, flashY: (it.fy - crop.y) / crop.h };
+  // Small label on the picture: what it is showing.
+  badge() {
+    const it = this.item, reader = this.app.reader;
+    let text = '';
+    if (this.comparing) text = 'ORIGINAL';
+    else if (it && !it.scene) text = reader.state === 'loading' ? `GETTING READY ${Math.round(reader.progress * 100)}%` : 'READING THE LIGHT…';
+    else if (it && !it.scene.hasPerson) text = 'NO PERSON: TAP TO AIM THE FLASH';
+    const el = $('#edBadge');
+    el.textContent = text;
+    el.hidden = !text;
   }
 
-  placeAf(pulse) {
-    const it = this.item;
-    if (!it) return;
-    const c = this.cropFor(it);
-    this.af.style.left = ((it.fx - c.x) / c.w) * 100 + '%';
-    this.af.style.top = ((it.fy - c.y) / c.h) * 100 + '%';
+  cropFor(it) { return cropFor(it.w, it.h, this.crop.a(it.w >= it.h), 1); }
+
+  placeAf(at) {
+    const c = this.cropFor(this.item);
+    this.af.style.left = ((at.x - c.x) / c.w) * 100 + '%';
+    this.af.style.top = ((at.y - c.y) / c.h) * 100 + '%';
     this.af.classList.remove('idle');
-    if (pulse) this.af.classList.add('lock');
+    this.af.classList.add('lock');
     clearTimeout(this.afTimer);
-    this.afTimer = setTimeout(() => { this.af.classList.remove('lock'); this.af.classList.add('idle'); }, 1100);
+    this.afTimer = setTimeout(() => { this.af.classList.remove('lock'); this.af.classList.add('idle'); }, 900);
   }
 
   layout() {
@@ -216,26 +257,35 @@ export class EditorView {
   render() {
     const it = this.item;
     if (!this.shown || !it || !this.canvas.width) return;
-    if (this.app.sourceOwner !== it) { this.engine.setSource(it.preview, { mip: true }); this.app.sourceOwner = it; }
-    const crop = this.cropFor(it);
-    const p = this.paramsFor(it, crop);
-    if (this.comparing) p.strength = 0;
-    this.engine.render({ ...p, seed: 7 }, this.canvas.width, this.canvas.height, { crop });
+    this.badge();
+    const crop = this.cropFor(it), { width: W, height: H } = this.canvas, p = it.preview;
+    if (!p) { this.previewOf(it).then(() => this.renderSoon(), () => {}); return; }
+    if (!it.scene || this.comparing) {
+      this.ctx.drawImage(p, crop.x * p.width, crop.y * p.height, crop.w * p.width, crop.h * p.height, 0, 0, W, H);
+      return;
+    }
+    if (this.app.sourceOwner !== it) { this.engine.setSource(p, p.width, p.height, it.scene); this.app.sourceOwner = it; }
+    this.engine.render({ ...this.params, seed: 7 }, W, H, { crop });
     this.ctx.drawImage(this.engine.canvas, 0, 0);
-    if (this.stamp && !this.comparing) drawDateStamp(this.ctx, this.canvas.width, this.canvas.height);
+    if (this.stamp) drawDateStamp(this.ctx, W, H);
   }
 
   // Full-resolution render of one item.
   async develop(it) {
-    const max = this.engine.maxSize;
-    const full = toCanvas(it.img, it.w, it.h, max);
+    await it.ready;
+    if (!it.scene) throw new Error('photo was not read');
+    const img = await loadImage(it.file);
+    const full = toCanvas(img, it.w, it.h, this.engine.maxSize);
     const crop = this.cropFor(it);
     const ow = Math.max(2, Math.round(crop.w * full.width)), oh = Math.max(2, Math.round(crop.h * full.height));
-    this.engine.setSource(full, { mip: false });
     this.app.sourceOwner = null;
-    this.engine.render({ ...this.paramsFor(it, crop), seed: Math.random() * 500 }, ow, oh, { crop });
+    this.engine.setSource(full, full.width, full.height, it.scene);
     full.width = full.height = 0;   // release the big canvas promptly
-    return finishPhoto(this.engine.canvas, { stamp: this.stamp });
+    this.engine.render({ ...this.params, seed: Math.random() * 500 }, ow, oh, { crop });
+    const out = await finishPhoto(this.engine.canvas, { stamp: this.stamp });
+    out.canvas.width = out.canvas.height = 0;
+    this.engine.trim();
+    return out;
   }
 
   async save() {
@@ -259,6 +309,7 @@ export class EditorView {
       this.renderSoon();
     }
     if (!saved.length) return;
+    this.saved = saved.length === this.items.length;
 
     // Hand the files to the device. Phones go through the share sheet (that is
     // where "Save Image" lives); desktops get ordinary downloads.

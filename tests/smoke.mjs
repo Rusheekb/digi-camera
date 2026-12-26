@@ -54,12 +54,12 @@ try {
   const shot = await page.evaluate(() => { const p = window.digi.roll.photos[0]; return { w: p.w, h: p.h, size: p.blob.size, type: p.blob.type, name: p.name }; });
   assert.equal(shot.type, 'image/jpeg');
   assert.ok(shot.size > 5000 && shot.w > 300, `captured photo looks wrong: ${JSON.stringify(shot)}`);
-  for (const look of ['Coast', 'Y2K']) { await page.click(`#camLooks button:text-is("${look}")`); await page.waitForTimeout(250); }
+  for (const look of ['Night', 'Soft']) { await page.click(`#camLooks button:text-is("${look}")`); await page.waitForTimeout(250); }
   await page.click('#camAspect'); await page.click('#camZooms button:nth-child(2)'); await page.click('#camStamp');
   await page.waitForTimeout(400);
   await page.click('#camShutter');
   await page.waitForFunction(() => window.digi.roll.photos.length === 2, null, { timeout: 20000 });
-  await page.screenshot({ path: join(out, '2-camera-y2k.png') });
+  await page.screenshot({ path: join(out, '2-camera-soft.png') });
 
   // ── convert
   await page.click('.tabs button[data-tab="convert"]');
@@ -82,10 +82,12 @@ try {
   }
   await page.setInputFiles('#edFile', [file]);
   await page.waitForSelector('#editor:not([hidden])');
+  await page.waitForFunction(() => window.digi.views.convert.item.scene, null, { timeout: 30000 });
+  assert.equal(await page.evaluate(() => window.digi.reader.state), 'ready', 'the people finder should load and run');
   await page.waitForTimeout(500);
   const flashLook = await stats('#edCanvas');
   assert.ok(flashLook.sd > 2, 'editor preview should show the photo');
-  await page.screenshot({ path: join(out, '4-convert-flash.png') });
+  await page.screenshot({ path: join(out, '4-convert-g7x.png') });
 
   // "Strength" at zero must change the picture (i.e. the look really is applied).
   await page.$eval('#edRange', (r) => { r.value = 0; r.dispatchEvent(new Event('input')); });
@@ -93,12 +95,23 @@ try {
   const plain = await stats('#edCanvas');
   assert.ok(Math.abs(plain.mean - flashLook.mean) > 0.5 || Math.abs(plain.sd - flashLook.sd) > 0.5, 'the look should visibly change the photo');
   await page.click('#edReset');
-  for (const look of ['Sun', 'Coast', 'Golden', 'Dream', 'Night']) {
+  for (const look of ['Night', 'Sunset', 'Day', 'Soft', 'Clean']) {
     await page.click(`#edLooks button:text-is("${look}")`);
     await page.waitForTimeout(250);
     await page.screenshot({ path: join(out, `5-convert-${look.toLowerCase()}.png`) });
   }
-  await page.click('#edLooks button:text-is("Flash")');
+  await page.click('#edLooks button:text-is("G7X")');
+
+  // Tapping something that is not a person lights it; tapping it again undoes that.
+  const litUp = () => page.evaluate(async () => { const it = window.digi.views.convert.item; await it.ready; return { aim: !!it.aim, person: it.scene.hasPerson }; });
+  const before = await litUp(), spot = await page.locator('#edFrame').boundingBox(), at = { position: { x: spot.width * 0.5, y: spot.height * 0.85 } };
+  await page.click('#edFrame', at);
+  assert.deepEqual(await litUp(), { aim: true, person: true }, 'a tapped object should be lit');
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: join(out, '5-convert-tapped.png') });
+  await page.click('#edFrame', at);
+  assert.deepEqual(await litUp(), before, 'a second tap should undo the first');
+
   await page.click('#edAspect');   // 4:3
   await page.waitForTimeout(250);
   const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 30000 }), page.click('#edSave')]);
@@ -109,6 +122,18 @@ try {
   assert.equal(conv.from, 'convert');
   const ratio = Math.max(conv.w, conv.h) / Math.min(conv.w, conv.h);
   assert.ok(Math.abs(ratio - 4 / 3) < 0.01, `4:3 crop expected, got ${conv.w}x${conv.h}`);
+
+  // Many photos at once: a new batch after saving, few previews in memory, and
+  // the ones dropped come back when they are opened.
+  await page.setInputFiles('#edFile', Array.from({ length: 9 }, (_, i) => ({ ...file, name: `batch-${i}.jpg` })));
+  await page.waitForFunction(() => window.digi.views.convert.items.length === 9 && window.digi.views.convert.items.every((it) => it.scene), null, { timeout: 60000 });
+  const held = () => page.evaluate(() => window.digi.views.convert.items.map((it) => (it.preview ? 1 : 0)));
+  const kept = await held(), away = kept.indexOf(0);
+  assert.ok(away > 0 && kept[0] && kept.reduce((a, b) => a + b) <= 6, `previews in memory: ${kept}`);
+  await page.click(`#edStrip button:nth-child(${away + 1})`);
+  await page.waitForFunction((i) => window.digi.views.convert.items[i].preview && window.digi.sourceOwner === window.digi.views.convert.items[i], away, { timeout: 15000 });
+  assert.ok((await stats('#edCanvas')).sd > 2, 'a photo opened again should show');
+  await page.screenshot({ path: join(out, '5-convert-batch.png') });
 
   // ── roll
   await page.click('.tabs button[data-tab="roll"]');

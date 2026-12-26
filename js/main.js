@@ -1,4 +1,5 @@
 import { Engine } from './engine.js';
+import { Reader } from './reader.js';
 import { CameraView } from './camera.js';
 import { EditorView } from './editor.js';
 import { Roll } from './roll.js';
@@ -6,6 +7,7 @@ import { $, toast } from './util.js';
 
 const app = {
   engine: null,
+  reader: null,        // finds people and light, in the background
   sourceOwner: null,   // whoever last uploaded a source texture to the engine
   views: {},
   tab: null,
@@ -41,6 +43,8 @@ try {
 
 if (app.engine) {
   app.engine.onrestore = () => { app.sourceOwner = null; app.views.convert.renderSoon(); };
+  app.reader = new Reader();
+  app.reader.onchange = () => app.views.convert?.badge();
   app.roll = new Roll(app);
   app.views.camera = new CameraView(app);
   app.views.convert = new EditorView(app);
@@ -48,6 +52,7 @@ if (app.engine) {
   await app.roll.init();
   app.show(location.hash === '#convert' ? 'convert' : location.hash === '#roll' ? 'roll' : 'camera');
   window.digi = app;
+  app.reader.load();   // ready before the first photo, in the background
 
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
     navigator.serviceWorker.register('sw.js').catch(() => {});

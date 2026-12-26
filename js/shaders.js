@@ -1,11 +1,13 @@
 // GLSL for the digi render pipeline (WebGL2 / GLSL ES 3.00).
 //
-// Pass order (see engine.js):
-//   SMOOTH  crop + mirror the source, skin-aware bilateral smoothing   (full res)
-//   COPY    downsample for the low-frequency "scene light" map         (tiny)
-//   BLUR    separable gaussian, reused for the light map and bloom
-//   BLOOM   relight + highlight extraction for halation                 (small)
-//   GRADE   lens, light, colour, tone curve, grain                      (full res)
+//   PREP   crop + mirror the photo, clean skin and sensor noise   (full size)
+//   GLOW   bright parts only, blurred; used by the soft look      (small)
+//   BLUR   separable gaussian for GLOW                            (small)
+//   GRADE  relight, white balance, colour, tone, sharpening       (full size)
+//
+// js/scene.js supplies what is known about the photo: masks as local linear
+// functions of the photo's own colours (so edges stay sharp at any size), a
+// small map of how the light falls, and all the numbers.
 
 export const VS = `#version 300 es
 in vec2 aPos;
@@ -16,107 +18,71 @@ const HEAD = `#version 300 es
 precision highp float;
 in vec2 vUv;
 out vec4 o;
-const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
-vec3 toLin(vec3 c){ return pow(max(c,0.0), vec3(2.2)); }
-vec3 toGam(vec3 c){ return pow(max(c,0.0), vec3(1.0/2.2)); }
-`;
-
-// Soft skin-tone likelihood from chroma (YCbCr cluster), input in gamma space.
-const SKIN = `
-float skinMask(vec3 c){
-  float y = dot(c, vec3(0.299,0.587,0.114));
-  vec2 cc = vec2((c.b-y)*0.564, (c.r-y)*0.713);
-  vec2 d = (cc - vec2(-0.075, 0.095)) / vec2(0.060, 0.058);
-  return exp(-dot(d,d)) * smoothstep(0.10, 0.28, y);
-}`;
-
-// Scene light shared by BLOOM and GRADE so the glow matches the relit image.
-const LIGHT = `
-uniform float uEv, uTemp, uTint, uDehdr, uVig, uAspect;
-uniform float uFlash, uAmbient, uFlashPow, uFlashFill, uFlashR, uFlashCool, uFlashNeutral;
-uniform vec2 uFlashC;
-
-// Direct on-camera flash: bright at the subject, falling off fast behind it.
-float flashMask(vec2 uv, float skinLow){
-  vec2 p = vec2(uv.x, 1.0-uv.y) - uFlashC;
-  if(uAspect > 1.0) p.x *= uAspect; else p.y /= uAspect;
-  if(p.y > 0.0) p.y *= 0.62;            // bodies continue below the face
-  float d = length(p)/uFlashR;
-  float m = 1.0/(1.0 + d*d*d);
-  return clamp(m*(0.66 + 0.95*skinLow), 0.0, 1.0);
-}
-
-// How bright the subject under the flash point already is (linear).
-float subjectLum(sampler2D low){
-  vec2 c = vec2(uFlashC.x, 1.0-uFlashC.y);
-  vec2 r = 0.22*uFlashR*(uAspect > 1.0 ? vec2(1.0/uAspect, 1.0) : vec2(1.0, uAspect));
-  vec3 s = toLin(texture(low, c).rgb)*2.0 + toLin(texture(low, c+vec2(r.x,0.0)).rgb) + toLin(texture(low, c-vec2(r.x,0.0)).rgb)
-         + toLin(texture(low, c+vec2(0.0,r.y)).rgb) + toLin(texture(low, c-vec2(0.0,r.y)).rgb);
-  return dot(s/6.0, LUMA);
-}
-
-// scene = mean luminance of the whole frame. In daylight the flash cannot
-// overpower the sun, so it works as fill: the subject holds its exposure while
-// the background is taken down, which is what gives daytime flash its mood.
-// subj  = subjectLum(): the flash exposes for the subject, so a dim subject
-// gets a lot of light and an already bright one very little.
-vec3 light(vec3 c, vec2 uv, vec4 low, float scene, float subj){
-  float bl = dot(toLin(low.rgb), LUMA);
-  float day = smoothstep(0.10, 0.38, scene);
-  // Undo phone HDR: push large dark areas back down, bright areas slightly up.
-  c *= pow(clamp(bl/0.30, 0.3, 1.3), uDehdr);
-  c *= exp2(uEv);
-  vec3 wb = vec3(exp2(uTemp*0.55), exp2(-uTint*0.30), exp2(-uTemp*0.70));
-  wb /= dot(wb, LUMA);
-  float m = flashMask(uv, low.a);
-  // A flash lights the subject evenly no matter how dim the room was.
-  float fill = pow(clamp(0.34/max(mix(bl, subj, 0.75), 0.012), 0.55, 9.0), uFlashFill);
-  vec3 amb = wb * mix(uAmbient, min(uAmbient+0.20, 1.0), day) * vec3(1.05, 1.0, 0.92);
-  vec3 fl  = mix(wb, vec3(1.0), uFlashNeutral) * vec3(1.0-uFlashCool, 1.0, 1.0+uFlashCool*1.6) * mix(uFlashPow, 1.06, day) * fill;
-  c *= mix(wb, mix(amb, fl, m), uFlash);
-  float l = dot(c, LUMA);
-  c *= 1.0 + uFlash*m*0.18*(1.0-day)*smoothstep(0.18, 0.85, l);   // specular pop on lit skin
-  vec2 q = (uv-0.5)*2.0;
-  float r2 = dot(q,q)*0.5;
-  c *= 1.0 - uVig*0.62*pow(r2, 1.35);
-  return c;
-}`;
-
-export const FS_SMOOTH = HEAD + SKIN + `
-uniform sampler2D uSrc;
 uniform vec4 uCrop;
-uniform float uMirror, uSkin, uRadius;
-uniform vec2 uPx;
-vec3 samp(vec2 uv){
+uniform float uMirror, uHasPerson, uGuideLod;
+uniform sampler2D uSrc, uPerson, uSkinMap;
+const vec3 LUMA = vec3(0.25, 0.65, 0.10);
+
+vec2 srcUv(vec2 uv){
   vec2 i = vec2(uv.x, 1.0-uv.y);
   if(uMirror > 0.5) i.x = 1.0-i.x;
-  return texture(uSrc, uCrop.xy + i*uCrop.zw).rgb;
+  return uCrop.xy + i*uCrop.zw;
 }
-void main(){
-  vec3 c0 = samp(vUv);
-  float sk = skinMask(c0);
-  vec3 res = c0;
-  if(uSkin > 0.001 && sk > 0.02){
-    vec3 sum = c0; float ws = 1.0;
-    for(int i=0;i<24;i++){
-      float fi = float(i);
-      float r = sqrt((fi+0.5)/24.0)*uRadius;
-      float a = fi*2.39996323;
-      vec3 c = samp(vUv + vec2(cos(a), sin(a))*r*uPx);
-      vec3 d = c-c0;
-      float w = exp(-dot(d,d)*75.0);
-      sum += c*w; ws += w;
-    }
-    res = mix(c0, sum/ws, clamp(uSkin*sk*1.5, 0.0, 0.9));
-  }
-  o = vec4(res, sk);
+float maskAt(sampler2D m, vec2 s, vec3 guide){
+  vec4 k = texture(m, s);
+  return uHasPerson*clamp(dot(k.rgb, guide) + k.a, -1.0, 1.0);
 }`;
 
-export const FS_COPY = HEAD + `
-uniform sampler2D uImg;
-void main(){ o = texture(uImg, vUv); }`;
+export const FS_PREP = HEAD + `
+uniform float uSmooth, uDenoise, uClean, uRadius, uTapLod;
+uniform vec2 uPx, uNoise;     // uNoise: standard deviation of the noise, background and person
+void main(){
+  vec2 s = srcUv(vUv);
+  vec3 c0 = texture(uSrc, s).rgb;
+  vec3 guide = textureLod(uSrc, s, uGuideLod).rgb;
+  float skin = max(maskAt(uSkinMap, s, guide), 0.0), person = max(maskAt(uPerson, s, guide), 0.0);
+  // Three reasons to clean up: it is skin, it gets brighter (and so does its
+  // noise), or there is noise to begin with.
+  float noise = mix(uNoise.x, uNoise.y, person), lifted = uDenoise*person;
+  float amount = 1.0 - (1.0 - uSmooth*smoothstep(0.35, 0.85, skin))*(1.0 - max(uClean*(1.0-person), lifted))
+                     *(1.0 - min(uClean*2.4, 0.95)*smoothstep(0.0025, 0.0085, noise));
+  vec3 res = c0;
+  if(amount > 0.01){
+    // Edge-aware average. Skin gets a wide range (blotches, hard phone
+    // sharpening); everything else only loses noise. The taps read a mip level
+    // that matches their spacing, so grain cannot get through between them.
+    float lod = max(uTapLod + log2(mix(0.45, 1.0, skin)), 0.0);
+    vec2 r = uRadius*mix(0.45, 1.0, skin)*uPx;
+    float tight = 1.0/(mix(1.0/900.0, 1.0/110.0, skin) + 3.0*noise*noise);
+    vec3 mid = textureLod(uSrc, s, lod).rgb;
+    vec3 sum = mid; float ws = 1.0;
+    for(int i=0;i<28;i++){
+      float fi = float(i);
+      float a = fi*2.39996323;
+      vec3 c = textureLod(uSrc, srcUv(vUv + vec2(cos(a), sin(a))*sqrt((fi+0.5)/28.0)*r), lod).rgb;
+      vec3 d = c-mid;
+      float w = exp(-dot(d,d)*tight);
+      sum += c*w; ws += w;
+    }
+    // Put the fine detail back: all of it where it is stronger than the noise
+    // (lashes, hair, edges), little of it where it is not. Pores survive.
+    // In a noisy photo single pixels cannot be trusted: a line has neighbours.
+    vec2 px = uPx*uCrop.zw;
+    vec3 near = (c0 + texture(uSrc, s+vec2(px.x,0.0)).rgb + texture(uSrc, s-vec2(px.x,0.0)).rgb + texture(uSrc, s+vec2(0.0,px.y)).rgb + texture(uSrc, s-vec2(0.0,px.y)).rgb)*0.2;
+    float grain = smoothstep(0.003, 0.010, noise);
+    vec3 fine = mix(c0, near, grain) - mid;
+    float real = smoothstep(mix(1.6, 1.0, grain)*noise + 0.002, mix(4.5, 3.0, grain)*noise + 0.012, abs(dot(fine, LUMA)));
+    float rest = mix(0.35, 0.65, skin)*(1.0 - smoothstep(0.002 + 0.003*skin, 0.010 + 0.004*skin, noise))*(1.0 - 0.6*lifted) + 0.12;
+    res = mix(c0, sum/ws + fine*mix(rest, mix(1.0, 0.92, skin), real), amount);
+  }
+  // Dither, so that smooth dark skin does not turn into steps when it is lifted.
+  o = vec4(res + (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233)))*43758.5453) - 0.5)/255.0, skin);
+}`;
 
-export const FS_BLUR = HEAD + `
+export const FS_BLUR = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 o;
 uniform sampler2D uImg;
 uniform vec2 uDir;
 void main(){
@@ -126,149 +92,206 @@ void main(){
   o = c;
 }`;
 
-export const FS_BLOOM = HEAD + LIGHT + `
-uniform sampler2D uImg, uLow;
-uniform float uBloomThr;
+const LIGHT = `
+uniform sampler2D uImg, uLight, uMarks;
+uniform vec3 uWbS, uWbB;
+uniform vec2 uDome;           // fall-off toward the edges of the skin: strength, and where it is zero
+uniform float uLift, uLess, uFlat, uRound, uForm, uSheen, uDrop, uSpill, uEv;
+
+vec3 toLin(vec3 c){ return mix(c/12.92, pow((c+0.055)/1.055, vec3(2.4)), step(0.04045, c)); }
+vec3 toGam(vec3 c){ return mix(c*12.92, 1.055*pow(max(c, 0.0), vec3(1.0/2.4))-0.055, step(0.0031308, c)); }
+// OKLab, with white-balance gains applied to its cone responses.
+vec3 toLab(vec3 c, vec3 gain){
+  vec3 m = vec3(dot(c, vec3(0.4122214708, 0.5363325363, 0.0514459929)),
+                dot(c, vec3(0.2119034982, 0.6806995451, 0.1073969566)),
+                dot(c, vec3(0.0883024619, 0.2817188376, 0.6299787005)));
+  m = pow(max(m, 0.0), vec3(1.0/3.0))*gain;
+  return vec3(dot(m, vec3(0.2104542553, 0.7936177850, -0.0040720468)),
+              dot(m, vec3(1.9779984951, -2.4285922050, 0.4505937099)),
+              dot(m, vec3(0.0259040371, 0.7827717662, -0.8086757660)));
+}
+vec3 fromLab(vec3 c){
+  vec3 m = vec3(c.x + 0.3963377774*c.y + 0.2158037573*c.z,
+                c.x - 0.1055613458*c.y - 0.0638541728*c.z,
+                c.x - 0.0894841775*c.y - 1.2914855480*c.z);
+  m = m*m*m;
+  return vec3(dot(m, vec3(4.0767416621, -3.3077115913, 0.2309699292)),
+              dot(m, vec3(-1.2684380046, 2.6097574011, -0.3413193965)),
+              dot(m, vec3(-0.0041960863, -0.7034186147, 1.7076147010)));
+}
+// The camera under-exposes the room and the flash tops the person up; behind
+// them only a share of it arrives. Applied in logit space: more light never
+// clips, less light keeps highlights alive. All numbers are logit units.
+// map = light map from scene.js, marks = lamps, how squarely skin faces the
+// camera, and what differs from person to person; form = bumps and hollows of
+// the skin (ln units), hp = small highlights. Returns lightness and gloss.
+vec2 relight(float L, float person, float skin, float hair, vec4 map, vec4 marks, float form, float hp){
+  float y = clamp(L*L*L, 1e-5, 0.9995);
+  float subj = uLift - uLess*marks.b - uFlat*map.x*(uFlat < 0.0 ? skin : 1.0);
+  float rel = log(y) - map.y;                                 // against the skin around it
+  if(subj > 0.0) subj *= mix((0.10 + (0.78 - 0.18*hair)*smoothstep(-2.9, -0.35, rel))*(1.0 - 0.65*smoothstep(0.60, 0.85, L)), 1.0, skin);   // black hair and clothes stay black, white ones do not burn
+  subj += uRound*(smoothstep(0.45, 1.0, map.w) - 0.80) + uDome.x*skin*min(marks.g - uDome.y, 0.08);   // light from the camera fades toward the edges of a body, a face, an arm
+  subj += uForm*skin*form*(form > 0.0 ? 1.0 : 0.7);
+  float gloss = uSheen*skin*smoothstep(0.04, 0.34, form*(1.0 + uForm))*smoothstep(uDome.y - 0.35, uDome.y, marks.g);     // cheekbones, nose, shoulders catch it
+  subj += 0.80*gloss + uSheen*clamp(hp*8.0, 0.0, 0.6)*mix(0.7 - 0.25*hair, 0.7, skin);
+  float m = exp(-uDrop), back = log(mix(m, max(exp(uLift), m), uSpill*map.z));
+  if(back < 0.0) back *= 1.0 - 0.9*marks.r;                      // a lamp is far brighter than it looks: it stays bright
+  float x = log(y/(1.0-y)) + mix(back, subj, person) + uEv;
+  return vec2(pow(1.0/(1.0+exp(-x)), 1.0/3.0), gloss*person);
+}
+// Lamps and how squarely skin faces the camera 0..1, the rest in logit units.
+vec4 marksAt(vec2 s){ vec4 k = texture(uMarks, s); return vec4(k.rg, (k.ba*255.0 - 128.0)/60.0); }
+// Keep the flash off the first pixels of background: a dark fringe goes
+// unnoticed, a bright one looks like a cut-out.
+float tight(float m){ return smoothstep(0.22, 0.74, m); }
+`;
+
+export const FS_GLOW = HEAD + LIGHT + `
 void main(){
-  float scene = dot(toLin(textureLod(uImg, vec2(0.5), 16.0).rgb), LUMA);
-  vec3 c = light(toLin(texture(uImg, vUv).rgb), vUv, texture(uLow, vUv), scene, subjectLum(uLow));
-  float l = max(c.r, max(c.g, c.b));
-  float k = max(l-uBloomThr, 0.0)/max(l, 1e-3);          // only the excess glows
-  o = vec4(sqrt(clamp(c*k, 0.0, 1.0)), 1.0);
+  vec2 s = srcUv(vUv);
+  vec4 c = texture(uImg, vUv);
+  float person = tight(maskAt(uPerson, s, textureLod(uSrc, s, uGuideLod).rgb));
+  vec3 lab = toLab(toLin(c.rgb), mix(uWbB, uWbS, person));
+  float L = relight(lab.x, person, c.a, 0.0, texture(uLight, s), marksAt(s), 0.0, 0.0).x;
+  vec3 lin = max(fromLab(vec3(L, lab.yz*L/max(lab.x, 0.02))), 0.0);
+  o = vec4(sqrt(min(lin*smoothstep(0.55, 0.95, L), 1.0)), 1.0);
 }`;
 
 export const FS_GRADE = HEAD + LIGHT + `
-uniform sampler2D uImg, uLow, uBloomTex;
+uniform sampler2D uGlowTex;
 uniform vec2 uPx;
-uniform float uScale, uSoftLod, uSeed;
-uniform float uStrength, uSoft, uSharp, uCA, uBloom, uSkin;
-uniform float uCanon, uSat, uVib, uContrast, uBlacks, uWhites, uGrain;
-uniform float uHiCut, uFade, uSplit, uBronze, uSheen;
+uniform float uScale, uDetailLod, uBase, uSeed, uStrength;
+uniform vec2 uNoise;
+uniform float uSharp, uClarity, uGlow, uContrast;
+uniform vec2 uVeil, uWhite;      // haze to remove (linear light) and white point: background, person
+uniform vec2 uCastDir;           // where a strong colour cast on the person came from
+uniform float uSkinHue, uSkinH, uSkinSat, uSkinC, uSat, uVib, uDeep, uWarm, uGrain;
 
-vec3 lin2lab(vec3 c){
-  float l = 0.4122214708*c.r + 0.5363325363*c.g + 0.0514459929*c.b;
-  float m = 0.2119034982*c.r + 0.6806995451*c.g + 0.1073969566*c.b;
-  float s = 0.0883024619*c.r + 0.2817188376*c.g + 0.6299787005*c.b;
-  l = pow(max(l,0.0),1.0/3.0); m = pow(max(m,0.0),1.0/3.0); s = pow(max(s,0.0),1.0/3.0);
-  return vec3(0.2104542553*l + 0.7936177850*m - 0.0040720468*s,
-              1.9779984951*l - 2.4285922050*m + 0.4505937099*s,
-              0.0259040371*l + 0.7827717662*m - 0.8086757660*s);
-}
-vec3 lab2lin(vec3 c){
-  float l = c.x + 0.3963377774*c.y + 0.2158037573*c.z;
-  float m = c.x - 0.1055613458*c.y - 0.0638541728*c.z;
-  float s = c.x - 0.0894841775*c.y - 1.2914855480*c.z;
-  l = l*l*l; m = m*m*m; s = s*s*s;
-  return vec3( 4.0767416621*l - 3.3077115913*m + 0.2309699292*s,
-              -1.2684380046*l + 2.6097574011*m - 0.3413193965*s,
-              -0.0041960863*l - 0.7034186147*m + 1.7076147010*s);
+// Average brightness nearby, for local contrast. Leaves out whatever is much
+// brighter or darker than this pixel, or the sky would glow around a dark head.
+float around(vec2 uv, float here){
+  vec2 d = exp2(uDetailLod)/vec2(textureSize(uImg, 0));
+  float sum = here*0.5, ws = 0.5;
+  for(int i=0;i<8;i++){
+    float a = float(i)*0.7853982 + 0.39;
+    float l = dot(textureLod(uImg, uv + vec2(cos(a), sin(a))*d*(i%2 == 0 ? 0.6 : 1.3), uDetailLod - 1.0).rgb, LUMA), e = (l-here)/0.10;
+    float w = exp(-e*e);
+    sum += l*w; ws += w;
+  }
+  return sum/ws;
 }
 float band(float h, float c, float w){
   float d = abs(h-c); d = min(d, 6.2831853-d);
   return exp(-d*d/(w*w));
 }
-// The colour of the edited G7X look, measured from reference photos: skin is
-// pulled to one bronzed red-orange (about 40 degrees in OKLab) and made richer,
-// blues lean teal, greens go olive, yellows lean to orange.
-vec3 cameraColor(vec3 c, float skin){
-  vec3 lab = lin2lab(c);
-  float C = length(lab.yz);
-  float h = atan(lab.z, lab.y); if(h < 0.0) h += 6.2831853;
-  float wRed = band(h, 0.51, 0.34);
-  float wSkn = band(h, 0.98, 0.42) * smoothstep(0.015, 0.05, C) * (1.0-smoothstep(0.17, 0.27, C));
-  float wYel = band(h, 1.88, 0.34);
-  float wGrn = band(h, 2.48, 0.45);
-  float wBlu = band(h, 4.50, 0.50);
-  float k = uCanon;
-  float sk = wSkn*smoothstep(0.04, 0.45, skin);        // skin by hue and by chroma cluster
-  h += k*(wRed*0.09 - wYel*0.12 - wGrn*0.14 - wBlu*0.04);
-  h += k*wSkn*0.30*(0.76 - h);
-  h += uBronze*sk*0.70*(0.72 - h);
-  C *= 1.0 + k*(-wBlu*0.18 - wGrn*0.12 + wRed*0.04 - wYel*0.05);
-  C *= 1.0 + uBronze*sk*0.50*(1.0 - smoothstep(0.07, 0.13, C));   // enrich pale skin, leave rich skin alone
-  lab.x *= 1.0 - uBronze*sk*0.05;
-  float protect = max(wSkn, skin)*0.6;
-  C *= 1.0 + uVib*(1.0 - smoothstep(0.0, 0.24, C))*(1.0 - protect);
-  C *= uSat;
-  lab.x += k*wSkn*0.012;
-  lab.yz = vec2(cos(h), sin(h))*C;
-  return max(lab2lin(lab), 0.0);
-}
-float sc(float x, float k){
-  const float p = 0.48;
+float curve(float x, float k){
+  const float p = 0.50;
   x = clamp(x, 0.0, 1.0);
-  return x < p ? p*pow(x/p, k) : 1.0 - (1.0-p)*pow((1.0-x)/(1.0-p), k);
+  return x < p ? mix(x, p*pow(x/p, k), smoothstep(0.0, 0.22, x)) : 1.0 - (1.0-p)*pow((1.0-x)/(1.0-p), k);
 }
+float core(float x, float t){ return sign(x)*max(abs(x)-t, 0.0); }   // leave noise alone
 float hash(vec2 p){
-  vec3 p3 = fract(vec3(p.xyx)*0.1031);
-  p3 += dot(p3, p3.yzx + 33.33);
-  return fract((p3.x + p3.y)*p3.z);
-}
-float vnoise(vec2 p){
-  vec2 i = floor(p), f = fract(p);
-  f = f*f*(3.0-2.0*f);
-  return mix(mix(hash(i), hash(i+vec2(1,0)), f.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), f.x), f.y);
+  vec3 q = fract(vec3(p.xyx)*0.1031);
+  q += dot(q, q.yzx + 33.33);
+  return fract((q.x + q.y)*q.z);
 }
 void main(){
-  vec2 uv = vUv;
-  vec4 s0 = texture(uImg, uv);
-  vec3 orig = s0.rgb; float skin = s0.a;
+  vec2 s = srcUv(vUv);
+  if(uStrength < 0.0){ o = vec4(texture(uSrc, s).rgb, 1.0); return; }   // compare with the original
+  vec4 px = texture(uImg, vUv);
+  vec3 guide = textureLod(uSrc, s, uGuideLod).rgb;
+  float person = tight(maskAt(uPerson, s, guide)), skin = px.a, hair = max(-maskAt(uSkinMap, s, guide), 0.0)*person;
+  vec4 map = texture(uLight, s);
+  vec4 marks = marksAt(s); marks.r *= 1.0-person;
+  float lamp = marks.r;
 
-  // --- lens: wide-open softness, in-camera sharpening, a trace of fringing
-  vec3 soft = textureLod(uImg, uv, uSoftLod).rgb;
+  // --- detail, measured before the light changes
+  float l0 = dot(px.rgb, LUMA);
   vec2 d = uPx*max(uScale, 0.75);
-  vec3 nb = (texture(uImg, uv+vec2(d.x,0.0)).rgb + texture(uImg, uv-vec2(d.x,0.0)).rgb
-           + texture(uImg, uv+vec2(0.0,d.y)).rgb + texture(uImg, uv-vec2(0.0,d.y)).rgb)*0.25;
-  vec3 g = mix(orig, soft, uSoft*0.65) + (orig-nb)*uSharp;
-  vec2 dc = uv-0.5;
-  float ca = uCA*dot(dc,dc)*4.0;
-  g.r += texture(uImg, 0.5+dc*(1.0+ca)).r - orig.r;
-  g.b += texture(uImg, 0.5+dc*(1.0-ca)).b - orig.b;
-
-  // --- skin sheen: lift what is already brighter than its surroundings
-  vec3 wide = textureLod(uImg, uv, uSoftLod + 2.6).rgb;
-  float hl = max(dot(orig, LUMA) - dot(wide, LUMA), 0.0);
-  g *= 1.0 + uSheen*skin*min(hl*4.5, 0.6);
+  float l1 = dot(texture(uImg, vUv+vec2(d.x,0.0)).rgb + texture(uImg, vUv-vec2(d.x,0.0)).rgb
+               + texture(uImg, vUv+vec2(0.0,d.y)).rgb + texture(uImg, vUv-vec2(0.0,d.y)).rgb, LUMA)*0.25;
+  float wide = around(vUv, l0);
+  float noise = mix(uNoise.x, uNoise.y, person), fine = clamp(core(l0-l1, 0.006 + 1.5*noise), -0.07, 0.07), mid = clamp(core(l0-wide, 0.012 + noise), -0.14, 0.14);
 
   // --- light
-  float scene = dot(toLin(textureLod(uImg, vec2(0.5), 16.0).rgb), LUMA);
-  vec3 c = light(toLin(clamp(g, 0.0, 1.0)), uv, texture(uLow, uv), scene, subjectLum(uLow));
-  vec3 bl = texture(uBloomTex, uv).rgb; bl = bl*bl;
-  c += bl*uBloom*2.4*vec3(1.0, 0.96, 0.90)*(1.0 - clamp(c, 0.0, 1.0));
-  c *= 1.0 + 0.04*uSkin*skin;
+  vec3 lab = toLab(toLin(px.rgb), mix(mix(uWbB, vec3(1.0), 0.75*lamp), uWbS, person));
+  lab.yz -= uCastDir*min(dot(lab.yz, uCastDir), 0.0)*person*(1.0 - smoothstep(0.22, 0.48, lab.x));   // no blue shadows after removing orange light
+  float L0 = max(lab.x, 0.004);
+  float Ld = max(L0 + uSharp*mix(1.0, 0.55, skin)*fine + uClarity*mix(1.0, 0.5, skin)*mid*(1.0 - 0.8*smoothstep(0.04, 0.13, abs(mid))), 0.0);   // texture, not outlines: no halos
+  float form = clamp(3.0*log(L0) + 2.2*log((wide+0.01)/(l0+0.01)) - uBase - marks.a - map.x, -0.9, 0.9);
+  vec2 lit = relight(Ld, person, skin, hair, map, marks, form, max(mid, 0.0));
+  float L = lit.x;
 
-  // --- colour
-  c = cameraColor(c, skin);
+  // --- colour: exposure keeps saturation, bright light washes it out
+  float C = length(lab.yz)*L/L0;
+  float h = atan(lab.z, lab.y); if(h < 0.0) h += 6.2831853;
+  if(max(skin, hair) > 0.01 && h > 3.8) h -= 6.2831853;                             // mauve shadows are just below red
+  // Only what has the colour of skin is treated as skin. A bracelet or a blue
+  // light on the cheek keeps its colour, and so do lips and a red phone.
+  float off = h - uSkinH + uSkinHue, cs = C/max(L, 0.05);
+  float tone = skin*(1.0 - smoothstep(0.70, 1.30, abs(off))*smoothstep(0.04, 0.10, cs));
+  float lips = smoothstep(0.18, 0.42, -off)*smoothstep(0.03, 0.07, cs);
+  float far = abs(uSkinHue) > 0.001 ? clamp(off/uSkinHue, 0.0, 1.0) : 0.0;          // skin already lit by warm light needs less of the shift
+  h += uSkinHue*tone*(1.0 - 0.5*lips)*(1.0 - 0.85*far);
+  C *= mix(1.0, uSkinSat, tone*(1.0 - 0.8*lips));
+  tone *= 1.0 - 0.9*lips;
+  float want = uSkinC*max(1.0 - 2.6*(L-0.64)*(L-0.64) - 6.0*pow(max(L-0.72, 0.0), 2.0), 0.3);
+  cs = C/max(L, 0.05);
+  h -= uStrength*smoothstep(0.22, 0.34, cs)*tone*(h - 0.81);       // skin under orange lamps
+  h += 0.10*uStrength*smoothstep(0.76, 0.96, L)*tone;                    // skin highlights turn cream, not pink
+  C *= mix(1.0, (0.20 + 0.30*max(cs-0.20, 0.0))/max(cs, 0.20), tone*uStrength);
+  // Even out grey shadows and red patches. Teeth, eyes and lips are left alone:
+  // much brighter than the skin around them, not in the skin's hue range, or
+  // clearly redder than skin.
+  float dh = h - uSkinH, warm = smoothstep(-1.1, -0.5, dh)*(1.0 - smoothstep(0.5, 1.0, dh));
+  float shade = 1.0 - smoothstep(-1.0, -0.5, map.x);                // a whole area in shadow: no eyes there, but skin that lost its colour
+  float evens = uStrength*tone*max(max(smoothstep(0.07, 0.12, cs), shade), warm*(1.0 - smoothstep(0.05, 0.35, form))*smoothstep(0.02, 0.05, cs))*smoothstep(0.12, mix(0.35, 0.24, shade), L);
+  h -= evens*dh*max(0.85*(1.0 - smoothstep(0.09, 0.16, cs)), 0.60*(1.0 - smoothstep(1.05, 1.60, C/max(want, 0.01))));
+  C = mix(C, want, 0.55*evens);
+  // Hair keeps its warmth: shadows of brown hair turn purple without it.
+  float brown = uStrength*hair*smoothstep(-1.6, -0.6, h)*(1.0 - smoothstep(1.3, 1.9, h))*smoothstep(0.002, 0.008, C);
+  h += 0.7*brown*max(0.80-h, 0.0)*(1.0 - smoothstep(0.05, 0.09, C));
+  C *= 1.0 + 0.30*brown*(1.0 - smoothstep(0.03, 0.07, C));
+  // Black hair, beards and clothes stay black: lifted shadows turn violet.
+  C *= 1.0 - 0.65*uStrength*person*band(h < 0.0 ? h + 6.2831853 : h, 5.3, 0.75)*(1.0 - smoothstep(0.16, 0.36, L));
+  float back = 1.0-skin;
+  float green = band(h, 2.15, 0.50)*back, blue = band(h, 4.40, 0.60)*back;
+  h += green*0.12*uDeep;                                       // grass and leaves: deeper, less yellow
+  L *= 1.0 - uDeep*(green*0.55 + blue*0.70)*min(C, 0.16);
+  C *= 1.0 - uDeep*green*0.12;
+  C *= 1.0 + 0.80*blue*(1.0-person)*min(uDrop, 1.6)*uDeep*smoothstep(0.006, 0.025, C)*(1.0 - smoothstep(0.08, 0.18, C));   // an under-exposed sky goes navy, not grey
+  C *= uSat*(1.0 + uVib*back*(1.0 - smoothstep(0.02, 0.20, C)));
+  C *= 1.0 - mix(0.60, 0.35, skin)*(1.0-0.7*lamp)*uStrength*smoothstep(0.78, 1.0, L);
+  C *= 1.0 - 0.45*min(lit.y, 1.0);                                       // gloss is white light
 
-  // --- tone: small dynamic range, highlights allowed to clip, real blacks
-  c *= uWhites;
-  const float knee = 0.80;
-  vec3 over = max(c-knee, 0.0)/(1.0-knee);
-  c = min((min(c, knee) + (1.0-knee)*(1.0 - exp(-over)))/0.965, 1.0);   // short shoulder, then clip
-  vec3 t = toGam(c);
-  float k = 1.0 + uContrast*1.15;
-  float L = dot(t, LUMA);
-  vec3 perCh = vec3(sc(t.r,k), sc(t.g,k), sc(t.b,k));
-  vec3 lumaP = t*(sc(L,k)/max(L, 1e-4));
-  t = mix(lumaP, perCh, 0.55);
-  t = max((t-uBlacks)/(1.0-uBlacks), 0.0);
-  float hi = smoothstep(0.82, 1.0, max(t.r, max(t.g, t.b)));
-  t = mix(t, vec3(dot(t, LUMA)), hi*0.30);
-  // Muted highlights: the top of the range is pulled down instead of clipping.
-  t -= uHiCut*pow(t, vec3(2.5));
-  // Split tone: blue comes out of the highlights (cream), shadows go olive.
-  float Lt = dot(t, LUMA);
-  float wh = smoothstep(0.35, 1.0, Lt), ws = 1.0 - smoothstep(0.0, 0.45, Lt);
-  t += uSplit*(wh*vec3(0.020, 0.004, -0.060) + ws*vec3(0.000, 0.012, -0.022)*smoothstep(0.0, 0.08, Lt));
-  // Matte blacks with an olive cast.
-  t = t*(1.0-uFade) + uFade*vec3(0.92, 1.0, 0.45);
+  // --- tone
+  float v = mix(uVeil.x, uVeil.y, person), e = min(0.1*v, 0.0008), y = L*L*L - v;
+  float t = pow(0.5*(y + sqrt(y*y + 4.0*e*e)), 1.0/3.0);
+  t = curve(t + (1.0-mix(uWhite.x, uWhite.y, person))*(1.0-0.8*skin)*smoothstep(0.45, 1.0, t), 1.0 + uContrast);
+  t = mix(t, t < 0.70 ? t : 0.70 + 0.18*(1.0 - exp(-(t-0.70)/0.18)), skin*uStrength*mix(0.4, 1.0, smoothstep(0.03, 0.08, cs)));   // skin never burns out
+  t = mix(t, t < 0.80 ? t : 0.80 + 0.15*(1.0 - exp(-(t-0.80)/0.15)), person*(1.0-skin)*uStrength);   // white clothes keep their folds
+  C *= min(t/max(L, 0.02), 1.2);
+  C *= 1.0 - 0.8*uStrength*smoothstep(0.93, 1.0, t);
+  vec3 q = vec3(t, vec2(cos(h), sin(h))*C);
+  q.yz += uWarm*vec2(0.006, 0.030)*smoothstep(0.0, 0.5, t)*(1.0 - 0.6*skin);
 
-  // --- sensor noise: fine luminance grain, a little chroma speckle in shadows
-  vec2 gp = gl_FragCoord.xy/max(uScale, 1.0);
-  float n = vnoise(gp + uSeed*17.13) + vnoise(gp*1.7 + uSeed*5.71 + 31.7) - 1.0;
-  vec3 cn = vec3(vnoise(gp*0.6+uSeed*3.1+11.0), vnoise(gp*0.6+uSeed*7.3+47.0), vnoise(gp*0.6+uSeed*1.9+83.0)) - 0.5;
-  float lt = dot(t, LUMA);
-  t += n*uGrain*0.085*(1.0 - 0.55*lt) + cn*uGrain*0.045*(1.0-lt);
+  // --- back to RGB, easing chroma in where the colour does not fit the screen
+  vec3 rgb = fromLab(q);
+  float g = t*t*t;
+  vec3 over = (rgb - g);
+  vec3 room = mix(vec3(g), vec3(1.0-g), step(0.0, over))/max(abs(over), 1e-5);
+  rgb = g + over*min(1.0, min(room.r, min(room.g, room.b)));
+  if(uGlow > 0.0){
+    vec3 b = texture(uGlowTex, vUv).rgb; b *= b;
+    rgb = 1.0 - (1.0-clamp(rgb, 0.0, 1.0))*(1.0 - uGlow*b);
+  }
+  vec3 c = toGam(clamp(rgb, 0.0, 1.0));
+  vec2 gp = gl_FragCoord.xy;
+  if(uGrain > 0.0){
+    vec2 gq = floor(gp/max(uScale, 1.0));
+    c += (hash(gq+uSeed) + hash(gq*1.37+uSeed+19.1) - 1.0)*uGrain*0.10*(1.0-0.6*t);
+  }
+  c += (hash(gp+uSeed+7.7) - 0.5)/255.0;                       // dither: no banding in skies and walls
 
-  o = vec4(mix(orig, clamp(t, 0.0, 1.0), uStrength), 1.0);
+  o = vec4(clamp(c, 0.0, 1.0), 1.0);
 }`;

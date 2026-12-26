@@ -1,10 +1,10 @@
 // WebGL2 render engine. One offscreen canvas does all the work; views blit
 // from it with drawImage, so preview and full-resolution export share one
 // code path (and one GL context, which matters on phones).
-import { VS, FS_SMOOTH, FS_COPY, FS_BLUR, FS_BLOOM, FS_GRADE } from './shaders.js';
+import { VS, FS_PREP, FS_BLUR, FS_GLOW, FS_GRADE } from './shaders.js';
+import { plan } from './scene.js';
 
-const LOW_EDGE = 128;    // long edge of the scene-light map
-const BLOOM_EDGE = 512;  // long edge of the halation buffer
+const GLOW_EDGE = 512;  // long edge of the glow buffer
 
 export class Engine {
   constructor() {
@@ -26,7 +26,7 @@ export class Engine {
 
     const vs = this.shader(gl.VERTEX_SHADER, VS);
     this.progs = {};
-    for (const [name, fs] of Object.entries({ smooth: FS_SMOOTH, copy: FS_COPY, blur: FS_BLUR, bloom: FS_BLOOM, grade: FS_GRADE })) {
+    for (const [name, fs] of Object.entries({ prep: FS_PREP, blur: FS_BLUR, glow: FS_GLOW, grade: FS_GRADE })) {
       this.progs[name] = this.program(vs, fs, name);
     }
     const vao = gl.createVertexArray();
@@ -37,8 +37,11 @@ export class Engine {
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 
     this.srcTex = this.texture();
-    this.srcMip = false;
+    this.srcLong = 1;
     this.targets = {};
+    this.maps = {};
+    for (const name of ['person', 'skinMap', 'light', 'marks']) this.maps[name] = this.texture();
+    this.scene = null;
     gl.disable(gl.BLEND);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
   }
@@ -92,18 +95,44 @@ export class Engine {
 
   /**
    * Upload the picture to process. `src` is anything texImage2D accepts
-   * (canvas, video, ImageBitmap). Stills get mipmaps so big photos downsample
-   * cleanly in the preview; video frames skip them to stay fast.
+   * (canvas, video, ImageBitmap); w, h are its size in pixels. With `scene`
+   * (what analyse() found in it) this also prepares everything for render().
    */
-  setSource(src, { mip = false } = {}) {
+  setSource(src, w, h, scene = null) {
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, this.srcTex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, src);
-    if (mip) gl.generateMipmap(gl.TEXTURE_2D);
-    if (mip !== this.srcMip) {
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mip ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
-      this.srcMip = mip;
-    }
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    this.srcLong = Math.max(w, h);
+    this.noise = scene ? noiseOf(src, w, h, scene.spots) : [0, 0];
+    if (scene) this.setScene(scene);
+  }
+
+  /** Upload the result of analyse() for the current picture. */
+  setScene(scene) {
+    const gl = this.gl;
+    const put = (name, data, w, h) => {
+      gl.bindTexture(gl.TEXTURE_2D, this.maps[name]);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, data instanceof Uint16Array ? gl.HALF_FLOAT : gl.FLOAT, data);
+    };
+    const none = new Uint16Array(4);
+    if (scene.hasPerson) { put('person', scene.person, scene.w, scene.h); put('skinMap', scene.skinMap, scene.w, scene.h); }
+    else { put('person', none, 1, 1); put('skinMap', none, 1, 1); }
+    put('light', scene.light, scene.lightW, scene.lightH);
+    gl.bindTexture(gl.TEXTURE_2D, this.maps.marks);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, scene.lightW, scene.lightH, 0, gl.RGBA, gl.UNSIGNED_BYTE, scene.marks);
+    this.scene = scene;
+  }
+
+  /** Give back the memory a full-size export needed. */
+  trim() {
+    const gl = this.gl;
+    for (const t of Object.values(this.targets)) { gl.deleteTexture(t.tex); gl.deleteFramebuffer(t.fbo); }
+    this.targets = {};
+    gl.bindTexture(gl.TEXTURE_2D, this.srcTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    this.canvas.width = this.canvas.height = 1;
   }
 
   use(p, target, w, h) {
@@ -114,99 +143,138 @@ export class Engine {
   }
 
   bind(p, name, unit, tex) {
+    if (!p.u[name]) return;
     const gl = this.gl;
     gl.activeTexture(gl.TEXTURE0 + unit);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.uniform1i(p.u[name], unit);
   }
 
-  blur(name, w, h, steps) {
-    const gl = this.gl, p = this.progs.blur;
-    const a = this.targets[name], b = this.target(name + 'B', w, h);
-    for (const s of steps) {
-      this.use(p, b, w, h); this.bind(p, 'uImg', 0, a.tex);
-      gl.uniform2f(p.u.uDir, s / w, 0); gl.drawArrays(gl.TRIANGLES, 0, 3);
-      this.use(p, a, w, h); this.bind(p, 'uImg', 0, b.tex);
-      gl.uniform2f(p.u.uDir, 0, s / h); gl.drawArrays(gl.TRIANGLES, 0, 3);
+  set(p, values) {
+    const gl = this.gl;
+    for (const [k, v] of Object.entries(values)) {
+      const loc = p.u[k];
+      if (!loc) continue;
+      if (typeof v === 'number') gl.uniform1f(loc, v);
+      else gl[`uniform${v.length}f`](loc, ...v);
     }
-  }
-
-  light(p, P, aspect) {
-    const gl = this.gl, u = p.u;
-    gl.uniform1f(u.uEv, P.ev); gl.uniform1f(u.uTemp, P.temp); gl.uniform1f(u.uTint, P.tint);
-    gl.uniform1f(u.uDehdr, P.dehdr); gl.uniform1f(u.uVig, P.vig); gl.uniform1f(u.uAspect, aspect);
-    gl.uniform1f(u.uFlash, P.flash); gl.uniform1f(u.uAmbient, P.ambient); gl.uniform1f(u.uFlashPow, P.flashPow);
-    gl.uniform1f(u.uFlashFill, P.flashFill); gl.uniform1f(u.uFlashR, P.flashR); gl.uniform1f(u.uFlashCool, P.flashCool);
-    gl.uniform1f(u.uFlashNeutral, P.flashNeutral);
-    gl.uniform2f(u.uFlashC, P.flashX, P.flashY);
   }
 
   /**
    * Render `P` (see looks.js) at w x h into this.canvas.
-   * view.crop = {x, y, w, h} in source UV (origin top-left); view.mirror flips X.
+   * view.crop = {x, y, w, h} in source UV (origin top-left); view.mirror flips X;
+   * view.original shows the photo untouched; view.live is the viewfinder.
    */
   render(P, w, h, view = {}) {
-    if (this.lost) return;
-    const gl = this.gl, T = this.progs;
+    if (this.lost || !this.scene) return;
+    const gl = this.gl, T = this.progs, S = this.scene;
     const crop = view.crop || { x: 0, y: 0, w: 1, h: 1 };
     if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
-    const long = Math.max(w, h), scale = long / 1600, aspect = w / h;
+    const long = Math.max(w, h), scale = long / 1600;
+    const V = plan(S, P);          // the look, adapted to this photo
+    if (view.live) {
+      // The viewfinder skips the clean-up and follows changes in the light
+      // gradually, so that it does not flicker.
+      V.smooth = V.clean = V.denoise = 0;
+      const old = this.plan;
+      if (old?.live) for (const k in V) {
+        const f = (a, b) => a + (b - a) * 0.2;
+        if (typeof V[k] === 'number' && typeof old[k] === 'number') V[k] = f(old[k], V[k]);
+        else if (Array.isArray(V[k]) && Array.isArray(old[k])) V[k] = V[k].map((x, i) => f(old[k][i], x));
+      }
+      V.live = true;
+    }
+    this.plan = V;
 
-    // 1. crop + skin smoothing
-    const smooth = this.target('smooth', w, h, true);
-    this.use(T.smooth, smooth, w, h);
-    this.bind(T.smooth, 'uSrc', 0, this.srcTex);
-    gl.uniform4f(T.smooth.u.uCrop, crop.x, crop.y, crop.w, crop.h);
-    gl.uniform1f(T.smooth.u.uMirror, view.mirror ? 1 : 0);
-    gl.uniform1f(T.smooth.u.uSkin, P.skin * P.strength);
-    gl.uniform1f(T.smooth.u.uRadius, 11 * scale);
-    gl.uniform2f(T.smooth.u.uPx, 1 / w, 1 / h);
+    // Sizes that follow the subject: skin is smoothed relative to the face.
+    const face = S.size * Math.max(S.w, S.h) / Math.max(crop.w * S.w, crop.h * S.h);   // fraction of the output's long edge
+    const common = {
+      uCrop: [crop.x, crop.y, crop.w, crop.h], uMirror: view.mirror ? 1 : 0, uHasPerson: S.hasPerson ? 1 : 0,
+      uGuideLod: Math.max(0, Math.log2(this.srcLong / 1400)), uPx: [1 / w, 1 / h],
+    };
+    const pass = (p, target, tw, th, values) => {
+      this.use(p, target, tw, th);
+      this.bind(p, 'uSrc', 0, this.srcTex);
+      this.bind(p, 'uPerson', 1, this.maps.person);
+      this.bind(p, 'uSkinMap', 2, this.maps.skinMap);
+      this.bind(p, 'uLight', 3, this.maps.light);
+      this.bind(p, 'uMarks', 6, this.maps.marks);
+      this.set(p, common); this.set(p, values);
+    };
+
+    // 1. crop + clean-up
+    const prep = this.target('prep', w, h, true), radius = Math.min(Math.max(face * 0.055, 0.0035), 0.012) * long;
+    pass(T.prep, prep, w, h, {
+      uSmooth: V.smooth, uDenoise: V.denoise, uClean: V.clean, uRadius: radius, uNoise: this.noise,
+      uTapLod: Math.log2(Math.max(1, radius / 5 * this.srcLong * Math.max(crop.w * S.w, crop.h * S.h) / Math.max(S.w, S.h) / long)),
+    });
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.bindTexture(gl.TEXTURE_2D, smooth.tex);
+    gl.bindTexture(gl.TEXTURE_2D, prep.tex);
     gl.generateMipmap(gl.TEXTURE_2D);
 
-    // 2. scene-light map
-    const lw = Math.max(8, Math.round(LOW_EDGE * w / long)), lh = Math.max(8, Math.round(LOW_EDGE * h / long));
-    const low = this.target('low', lw, lh);
-    this.use(T.copy, low, lw, lh);
-    this.bind(T.copy, 'uImg', 0, smooth.tex);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    this.blur('low', lw, lh, [1, 2, 3]);
+    const light = {
+      uWbS: V.wbS, uWbB: V.wbB, uLift: V.lift, uLess: V.less, uFlat: V.flat, uRound: V.round, uDome: V.dome, uForm: V.form, uSheen: V.shine, uDrop: V.drop, uSpill: V.spill, uEv: V.ev,
+    };
 
-    // 3. halation
-    const bw = Math.max(8, Math.round(BLOOM_EDGE * w / long)), bh = Math.max(8, Math.round(BLOOM_EDGE * h / long));
-    const bloom = this.target('bloom', bw, bh);
-    if (P.bloom > 0.001) {
-      this.use(T.bloom, bloom, bw, bh);
-      this.bind(T.bloom, 'uImg', 0, smooth.tex);
-      this.bind(T.bloom, 'uLow', 1, low.tex);
-      this.light(T.bloom, P, aspect);
-      gl.uniform1f(T.bloom.u.uBloomThr, P.bloomThr);
+    // 2. glow (soft look only)
+    const gw = Math.max(8, Math.round(GLOW_EDGE * w / long)), gh = Math.max(8, Math.round(GLOW_EDGE * h / long));
+    const glow = this.target('glow', gw, gh);
+    if (V.glow > 0) {
+      pass(T.glow, glow, gw, gh, light);
+      this.bind(T.glow, 'uImg', 4, prep.tex);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
-      this.blur('bloom', bw, bh, [1, 2, 3.5]);
+      const b = this.target('glowB', gw, gh), p = T.blur;
+      for (const s of [1, 2, 4]) {
+        this.use(p, b, gw, gh); this.bind(p, 'uImg', 0, glow.tex); gl.uniform2f(p.u.uDir, s / gw, 0); gl.drawArrays(gl.TRIANGLES, 0, 3);
+        this.use(p, glow, gw, gh); this.bind(p, 'uImg', 0, b.tex); gl.uniform2f(p.u.uDir, 0, s / gh); gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
     }
 
-    // 4. grade to the canvas
-    const g = T.grade, u = g.u;
-    this.use(g, null, w, h);
-    this.bind(g, 'uImg', 0, smooth.tex);
-    this.bind(g, 'uLow', 1, low.tex);
-    this.bind(g, 'uBloomTex', 2, bloom.tex);
-    this.light(g, P, aspect);
-    gl.uniform2f(u.uPx, 1 / w, 1 / h);
-    gl.uniform1f(u.uScale, scale);
-    gl.uniform1f(u.uSoftLod, Math.log2(Math.max(1, 3 * scale)));
-    gl.uniform1f(u.uSeed, P.seed || 0);
-    gl.uniform1f(u.uStrength, P.strength);
-    gl.uniform1f(u.uSoft, P.soft); gl.uniform1f(u.uSharp, P.sharp); gl.uniform1f(u.uCA, P.ca);
-    gl.uniform1f(u.uBloom, P.bloom); gl.uniform1f(u.uSkin, P.skin);
-    gl.uniform1f(u.uCanon, P.canon); gl.uniform1f(u.uSat, P.sat); gl.uniform1f(u.uVib, P.vib);
-    gl.uniform1f(u.uContrast, P.contrast); gl.uniform1f(u.uBlacks, P.blacks); gl.uniform1f(u.uWhites, P.whites);
-    gl.uniform1f(u.uGrain, P.grain);
-    gl.uniform1f(u.uHiCut, P.hiCut); gl.uniform1f(u.uFade, P.fade); gl.uniform1f(u.uSplit, P.split);
-    gl.uniform1f(u.uBronze, P.bronze); gl.uniform1f(u.uSheen, P.sheen);
+    // 3. relight and grade to the canvas
+    pass(T.grade, null, w, h, light);
+    this.bind(T.grade, 'uImg', 4, prep.tex);
+    this.bind(T.grade, 'uGlowTex', 5, glow.tex);
+    this.set(T.grade, {
+      uNoise: this.noise.map((x) => x * 0.5), uScale: scale, uDetailLod: Math.log2(Math.max(1, 14 * scale)), uBase: S.base, uSeed: P.seed || 0, uStrength: view.original ? -1 : P.strength,
+      uSharp: V.sharp * 2, uClarity: V.clarity, uGlow: V.glow, uContrast: V.contrast, uVeil: V.veil, uWhite: [V.white, V.whiteS],
+      uCastDir: V.castDir, uSkinHue: V.skinHue, uSkinH: V.skinH, uSkinSat: V.skinSat, uSkinC: V.skinC, uSat: V.sat, uVib: V.vib, uDeep: V.deep, uWarm: V.warm, uGrain: V.grain,
+    });
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
+}
+
+// Standard deviation of the noise, 0..1: [everywhere, on skin]. Looks at small
+// patches at full resolution, twice (grain can be larger than a pixel), and
+// trusts the quiet ones: there, everything that varies is noise.
+export function noiseOf(src, w, h, spots = []) {
+  const S = 48, N = 8;
+  if (w < S * 2 || h < S * 2) return [0, 0];
+  const at = [];
+  for (let j = 0; j < 6; j++) for (let i = 0; i < 8; i++) at.push([(i + 0.5) / 8, (j + 0.5) / 6]);
+  for (const s of spots.slice(0, 16)) at.push(s);
+  const c = document.createElement('canvas'); c.width = c.height = S * N;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  at.forEach(([x, y], k) => ctx.drawImage(src, Math.round(Math.min(Math.max(x * w - S / 2, 0), w - S)), Math.round(Math.min(Math.max(y * h - S / 2, 0), h - S)), S, S, (k % N) * S, Math.floor(k / N) * S, S, S));
+  const d = ctx.getImageData(0, 0, S * N, S * N).data;
+  const laplace = (g, n) => {      // Immerkaer's estimator: blind to flat areas, slopes and straight edges
+    let sum = 0;
+    for (let y = 1; y < n - 1; y++) for (let x = 1; x < n - 1; x++) {
+      const k = y * n + x;
+      sum += Math.abs(g[k - n - 1] + g[k - n + 1] + g[k + n - 1] + g[k + n + 1] - 2 * (g[k - n] + g[k + n] + g[k - 1] + g[k + 1]) + 4 * g[k]);
+    }
+    return sum / ((n - 2) * (n - 2)) * Math.sqrt(Math.PI / 2) / 6;
+  };
+  const g = new Float32Array(S * S), half = new Float32Array(S * S / 4), everywhere = [], skin = [];
+  at.forEach((_, k) => {
+    const ox = (k % N) * S, oy = Math.floor(k / N) * S; let mean = 0;
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) { const p = ((oy + y) * S * N + ox + x) * 4, v = (d[p] * 0.25 + d[p + 1] * 0.65 + d[p + 2] * 0.10) / 255; g[y * S + x] = v; mean += v; }
+    mean /= S * S; if (mean < 0.05 || mean > 0.94) return;
+    for (let y = 0; y < S / 2; y++) for (let x = 0; x < S / 2; x++) { const p = y * 2 * S + x * 2; half[y * S / 2 + x] = (g[p] + g[p + 1] + g[p + S] + g[p + S + 1]) / 4; }
+    (k < 48 ? everywhere : skin).push(Math.max(laplace(g, S), laplace(half, S / 2)));
+  });
+  const quiet = (list, q) => (list.length < 3 ? 0 : Math.min(list.sort((a, b) => a - b)[Math.floor(list.length * q)], 0.08));
+  const all = quiet(everywhere, 0.12);
+  return [all, Math.max(all, quiet(skin, 0.25))];
 }
 
 /**

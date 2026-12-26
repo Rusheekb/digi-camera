@@ -43,18 +43,21 @@ export function loadImage(blob) {
 }
 
 // Draw any image source into a canvas whose long edge is at most maxEdge.
-export function toCanvas(src, sw, sh, maxEdge) {
+// reads: the pixels are going to be read back, so keep them in normal memory.
+export function toCanvas(src, sw, sh, maxEdge, { reads = false } = {}) {
   const k = Math.min(1, maxEdge / Math.max(sw, sh));
   const c = document.createElement('canvas');
   c.width = Math.max(1, Math.round(sw * k));
   c.height = Math.max(1, Math.round(sh * k));
-  const ctx = c.getContext('2d');
+  const ctx = c.getContext('2d', { willReadFrequently: reads });
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(src, 0, 0, c.width, c.height);
   return c;
 }
 
-export function canvasBlob(canvas, type = 'image/jpeg', quality = 0.92) {
+const QUALITY = 0.95;   // high enough that skin and skies stay clean when an app compresses the photo again
+
+export function canvasBlob(canvas, type = 'image/jpeg', quality = QUALITY) {
   return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Could not encode the photo'))), type, quality));
 }
 
@@ -87,7 +90,7 @@ export async function finishPhoto(glCanvas, { stamp = false } = {}) {
   const ctx = c.getContext('2d');
   ctx.drawImage(glCanvas, 0, 0);
   if (stamp) drawDateStamp(ctx, w, h);
-  const blob = await canvasBlob(c, 'image/jpeg', 0.92);
+  const blob = await canvasBlob(c);
   const thumb = await canvasBlob(toCanvas(c, w, h, 420), 'image/jpeg', 0.8);
   return { blob, thumb, w, h, canvas: c };
 }

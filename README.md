@@ -1,14 +1,16 @@
 # digi
 
-A camera and photo converter for the look everyone posts from the Canon PowerShot G7 X: dense, slightly underexposed colour, warm light, bronzed glowing skin, highlights that stay soft instead of blowing out, and a flash that lets the background fall away.
+The photo everyone posts from a Canon PowerShot G7 X is two steps: a flash shot, then an edit. digi does both in one tap, on photos you take now or already have.
 
-- **Camera** — a live viewfinder that already shows the finished look. Flash, focal length (24/35/50/85mm), aspect ratio and an optional date stamp, like the back of a compact.
-- **Convert** — pick photos you already have and restyle them. Seven looks, thirteen adjustments, hold-to-compare, tap the subject to aim the flash, save one or all at full resolution.
-- **Roll** — everything you shoot or convert, stored on the device.
+It lights the person like a flash would, takes the background a step darker, removes colour casts and gives skin a clean, natural glow. Whites stay white, blacks stay black, and nothing gets a vintage tint.
 
-Everything runs in the browser on your device (WebGL 2). Photos are never uploaded. It installs to the home screen and works offline.
+- **Camera**: a live viewfinder that already shows the finished look. Flash, focal length (24/35/50/85mm), aspect ratio and an optional date stamp, like the back of a compact.
+- **Convert**: pick photos you already have. Six looks, thirteen sliders, hold to compare, tap something to put the flash on it, save one or all at full resolution.
+- **Roll**: everything you shoot or convert, stored on the device.
 
-Why it looks the way it does — and how each trait of the real camera maps to a step in the renderer — is written up in [docs/RESEARCH.md](docs/RESEARCH.md).
+Everything runs in the browser on your device. Photos are never uploaded and nothing is reported anywhere. It installs to the home screen and works offline once it has been opened with a connection.
+
+What the look is, why people love it, and how that became code: [docs/RESEARCH.md](docs/RESEARCH.md).
 
 ## Run it
 
@@ -24,37 +26,38 @@ On a phone, use the browser's *Add to Home Screen* to install it.
 
 ## Looks
 
-| Look | What it is |
+| Look | Use it for |
 | --- | --- |
-| Flash | Warm flash on the subject while the background drops away. Works at night and as fill flash in daylight |
-| Sun | Hard sunlight and deep shadows, highlights held well below white |
-| Coast | Daylight: bronzed skin, teal water, deep sky |
-| Golden | Golden hour: amber light, matte olive shadows |
-| Dream | Soft and glowing, pinker skin |
-| Night | No flash: warm, grainy, glowing lights |
-| Y2K | Cooler, harder, clipped: the early-digital variant |
+| G7X | Almost everything. Clean flash on you, everything else a step darker |
+| Night | Parties, streets, bars. Hard flash, the background falls to black |
+| Sunset | Golden hour and dusk. Flash on you, the sky keeps its colour |
+| Day | Daylight. Fill flash, bright and crisp, clear colours |
+| Soft | Glowing skin, gentle contrast, a little bloom |
+| Clean | Photos that were already taken with flash. Only the edit |
 
-All of them are plain parameter sets in [`js/looks.js`](js/looks.js); add your own there.
+`Strength` turns the whole edit up or down. `Flash` is the light on the person and `Background` is everything behind them; those two change a photo the most. `Warmth` and `Grain` start at zero, for anyone who does want them.
+
+All looks are plain sets of numbers in [`js/looks.js`](js/looks.js). Add your own there.
 
 ## How it works
 
-One WebGL 2 engine ([`js/engine.js`](js/engine.js), shaders in [`js/shaders.js`](js/shaders.js)) renders both the live preview and the full-resolution export, so they match:
+1. **Read** ([`js/scene.js`](js/scene.js), in a background thread): a small neural network finds the people, their skin, hair and clothes. From that and the photo itself, digi works out the colour of the light, how bright each face is, where the sky and the lamps are, and how noisy the file is.
+2. **Clean** ([`js/shaders.js`](js/shaders.js)): noise is removed where it was measured, skin is smoothed, edges are left alone.
+3. **Light**: the background is under-exposed and the person topped up with flash, the way the camera does it. Dull faces gain a lot, bright ones hardly change.
+4. **Colour**: white balance for the person and the room separately, natural skin, deeper skies and greens.
+5. **Finish**: true black and white, contrast, sharpening.
 
-1. **Skin smoothing** — an edge-preserving blur limited to skin tones.
-2. **Scene light** — a tiny blurred copy of the frame tells the shader how bright each region and the subject are.
-3. **Flash** — the subject is exposed to a fixed brightness while the rest drops and stays warm. In daylight it becomes fill flash: the subject holds, the background goes down.
-4. **Halation** — bright areas bleed a soft warm glow.
-5. **Lens** — softness, light sharpening, corner falloff and a trace of fringing.
-6. **Colour** — in OKLab: skin pulled to one rich red-orange tan with glossy highlights, blues toward teal, greens toward olive, yellows toward orange.
-7. **Tone** — underexposed, an S-curve, and highlights pulled below white rather than clipped; optional matte blacks and a cream/olive split tone.
-8. **Sensor** — fine luminance grain and a little chroma speckle in the shadows.
+Steps 2 to 5 run on the graphics chip (WebGL 2) at full resolution. The viewfinder uses the same steps on a smaller picture.
+
+The network and the engine that runs it are in [`model/`](model/README.md): where it comes from, its licence, how exact and how fast it is.
 
 ## Limits worth knowing
 
-- **Flash is simulated from a single image.** There is no depth map, so the falloff is centred on the point you tap (or the largest face, where the browser can detect one) rather than following true distance. For real light, the camera also fires the screen (front camera) or the phone's LED (rear camera, where the browser allows it).
-- **Still resolution depends on the browser.** Android Chrome can take a full-resolution still; iOS Safari only exposes video frames, so photos there are about 2–3 MP. Zoom is a digital crop.
+- **The light is calculated, not real.** Where a photo is black, nothing can be brought back. For real light, the camera also flashes the screen (front camera) or the phone's LED (rear camera, where the browser allows it).
+- **It needs a fairly recent browser** to find people: Chrome 91, Firefox 89, Safari 16.4 or newer. Older ones still get the colour edit, without the flash.
+- **It guesses how deep someone's skin is** so that it does not wash it out, and it can guess wrong. `Flash` corrects it.
+- **Still resolution depends on the browser.** Android Chrome can take a full-resolution still. iOS Safari only gives video frames, about 2 to 3 MP. The `HQ` button opens the phone's own camera app instead and converts that photo. Zoom is a digital crop.
 - **Converted photos carry no EXIF** and are capped at 4096 px on the long edge.
-- It is an interpretation of a look, tuned against measurements of reference photos in the style — not a measured profile of the camera.
 
 ## Test
 
@@ -62,8 +65,8 @@ One WebGL 2 engine ([`js/engine.js`](js/engine.js), shaders in [`js/shaders.js`]
 npm test
 ```
 
-Boots the app in headless Chromium with a fake camera, takes photos, converts one, and checks the roll. Needs [Playwright](https://playwright.dev) (`npm install`, then `npx playwright install chromium`). Screenshots land in `tests/out/`.
+Starts the app in headless Chromium with a fake camera, takes photos, converts some, and checks the results. Needs [Playwright](https://playwright.dev) (`npm install`, then `npx playwright install chromium`). Screenshots land in `tests/out/`.
 
 ---
 
-digi is an independent project. It is not affiliated with or endorsed by Canon; "Canon", "PowerShot" and "G7 X" are trademarks of Canon Inc., used here only to describe the style being referenced.
+digi is an independent project. It is not affiliated with or endorsed by Canon; "Canon", "PowerShot" and "G7 X" are trademarks of Canon Inc., used here only to describe the style being referenced. The people finder is Google's MediaPipe selfie segmentation network under the Apache License 2.0, see [model/README.md](model/README.md).

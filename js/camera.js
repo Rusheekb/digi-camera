@@ -2,11 +2,12 @@
 // final photo, so what you frame is what you get.
 import { cropFor } from './engine.js';
 import { LOOKS, lookById, lookParams } from './looks.js';
-import { $, sleep, toast, pref, setPref, nextFileName, finishPhoto, toCanvas, fitFrame, previewSize } from './util.js';
+import { $, sleep, toast, pref, setPref, nextFileName, finishPhoto, toCanvas, fitFrame, previewSize, isTouch } from './util.js';
 
 // 35mm-equivalent stops on the G7 X zoom ring, as digital crops of a ~24mm phone lens.
 const ZOOMS = [{ mm: 24, z: 1 }, { mm: 35, z: 35 / 24 }, { mm: 50, z: 50 / 24 }, { mm: 85, z: 85 / 24 }];
 const MIN_EDGE = 1600;   // smallest long edge a saved photo may have
+const READ_GAP = 90;     // ms between readings of the viewfinder picture
 const ASPECTS = [{ label: '4:3', r: 4 / 3 }, { label: '3:2', r: 3 / 2 }, { label: '16:9', r: 16 / 9 }, { label: '1:1', r: 1 }];
 
 export class CameraView {
@@ -21,12 +22,13 @@ export class CameraView {
     this.af = $('#camAf');
 
     this.facing = pref('facing', 'environment');
-    this.lookId = lookById(pref('camLook', 'flash')).id;
+    this.lookId = lookById(pref('camLook', 'g7x')).id;
     this.flashOn = pref('camFlash', true);
     this.stamp = pref('stamp', false);
     this.aspect = ASPECTS.find((a) => a.label === pref('camAspect', '4:3')) || ASPECTS[0];
     this.zoom = ZOOMS[0];
-    this.focus = { x: 0.5, y: 0.42 };
+    this.aim = null;         // tapped: light this as well as the people
+    this.scene = null;       // what the reader knows about the current picture
     this.active = false;
     this.busy = false;
     this.frameAspect = 3 / 4;
@@ -53,14 +55,28 @@ export class CameraView {
       this.aspect = ASPECTS[(ASPECTS.indexOf(this.aspect) + 1) % ASPECTS.length];
       setPref('camAspect', this.aspect.label); this.sync();
     };
+    // Browsers only hand out a video frame; the phone's own camera app takes the
+    // full-resolution photo, which then opens in Convert with the same look.
+    const native = $('#camNative');
+    $('#camHq').hidden = !isTouch();
+    $('#camHq').onclick = () => { native.setAttribute('capture', this.facing); native.click(); };
+    native.onchange = () => {
+      const files = [...native.files]; native.value = '';
+      if (!files.length) return;
+      app.views.convert.setLook(this.lookId, true);
+      app.show('convert');
+      app.views.convert.addFiles(files);
+    };
     $('#camThumb').onclick = () => app.show('roll');
     $('#camRetry').onclick = () => this.start();
     $('#camToConvert').onclick = () => app.show('convert');
     this.frame.addEventListener('pointerdown', (e) => {
       if (e.target.closest('button')) return;
       const r = this.frame.getBoundingClientRect();
-      this.focus = { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
-      this.placeAf(true);
+      const at = { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
+      const again = this.aim && Math.hypot(at.x - this.aim.x, at.y - this.aim.y) < 0.08;
+      this.aim = again ? null : at;
+      this.placeAf(at);
     });
     addEventListener('resize', () => this.layout());
     addEventListener('keydown', (e) => {
@@ -86,12 +102,18 @@ export class CameraView {
     this.sync();
   }
 
-  // Current render parameters: the look, the flash switch and the focus point.
+  // The look with the flash switch applied. No flash: the background is not
+  // under-exposed either.
   get params() {
-    const p = { ...this.look };
-    p.flash = this.flashOn ? (this.look.flash || 0.8) : 0;
-    p.flashX = this.focus.x; p.flashY = this.focus.y;
-    return p;
+    if (!this.flashOn) return { ...this.look, flash: 0, drop: 0 };
+    return this.look.flash > 0 ? this.look : { ...this.look, flash: 1, drop: 1 };
+  }
+
+  // The tapped point in fractions of the unmirrored, uncropped picture.
+  aimIn(crop) {
+    if (!this.aim) return null;
+    const x = this.mirror ? 1 - this.aim.x : this.aim.x;
+    return { x: crop.x + x * crop.w, y: crop.y + this.aim.y * crop.h };
   }
 
   sync() {
@@ -116,14 +138,13 @@ export class CameraView {
     t.classList.remove('pop'); void t.offsetWidth; t.classList.add('pop');
   }
 
-  placeAf(pulse) {
-    this.af.style.left = this.focus.x * 100 + '%';
-    this.af.style.top = this.focus.y * 100 + '%';
-    if (pulse) {
-      this.af.classList.add('lock');
-      clearTimeout(this.afTimer);
-      this.afTimer = setTimeout(() => this.af.classList.remove('lock'), 500);
-    }
+  placeAf(at = { x: 0.5, y: 0.42 }) {
+    this.af.style.left = at.x * 100 + '%';
+    this.af.style.top = at.y * 100 + '%';
+    this.af.classList.remove('idle');
+    this.af.classList.add('lock');
+    clearTimeout(this.afTimer);
+    this.afTimer = setTimeout(() => { this.af.classList.remove('lock'); this.af.classList.add('idle'); }, 900);
   }
 
   layout() {
@@ -185,6 +206,7 @@ export class CameraView {
     cancelAnimationFrame(this.raf);
     this.stream?.getTracks().forEach((t) => t.stop());
     this.stream = this.track = null;
+    this.scene = this.aim = null;
     this.video.srcObject = null;
   }
 
@@ -204,16 +226,33 @@ export class CameraView {
   loop = () => {
     if (!this.active) return;
     this.raf = requestAnimationFrame(this.loop);
-    const v = this.video;
-    if (this.busy || v.readyState < 2 || !v.videoWidth || performance.now() < this.reviewUntil) return;
+    const v = this.video, now = performance.now();
+    if (this.busy || v.readyState < 2 || !v.videoWidth || now < this.reviewUntil || now - this.drawn < 28) return;
+    this.drawn = now;
     const { a, crop } = this.cropOf(v.videoWidth, v.videoHeight);
     if (Math.abs(a - this.frameAspect) > 1e-3) { this.frameAspect = a; this.layout(); }
     if (!this.canvas.width) return;
-    this.engine.setSource(v);
-    this.app.sourceOwner = this;
-    this.engine.render({ ...this.params, seed: Math.floor(performance.now() / 70) % 997 }, this.canvas.width, this.canvas.height, { crop, mirror: this.mirror });
+    this.readLive(crop);
+    if (!this.scene) return;
+    this.engine.setSource(v, v.videoWidth, v.videoHeight);
+    if (this.app.sourceOwner !== this) { this.engine.setScene(this.scene); this.app.sourceOwner = this; }
+    this.engine.render({ ...this.params, seed: Math.floor(now / 70) % 997 }, this.canvas.width, this.canvas.height, { crop, mirror: this.mirror, live: true });
     this.ctx.drawImage(this.engine.canvas, 0, 0);
   };
+  drawn = 0;
+
+  // Keep looking for people and light in the viewfinder picture, one reading at a time.
+  async readLive(crop) {
+    if (this.reading || performance.now() < this.readAfter) return;
+    this.reading = true;
+    try {
+      const scene = await this.app.reader.read(this.video, this.video.videoWidth, this.video.videoHeight, { live: true, aim: this.aimIn(crop) });
+      if (this.active && !this.busy) { this.scene = scene; if (this.app.sourceOwner === this) this.app.sourceOwner = null; }
+    } catch (e) { console.warn('viewfinder reading failed:', e.message); this.readAfter = performance.now() + 1000; return; }
+    finally { this.reading = false; }
+    this.readAfter = performance.now() + READ_GAP;
+  }
+  readAfter = 0;
 
   // Real light for the exposure: the screen for selfies, the LED for the rear camera.
   async fireLight(on) {
@@ -248,7 +287,7 @@ export class CameraView {
     if (this.busy || !this.active || this.video.readyState < 2) return;
     this.busy = true;
     $('#camShutter').classList.add('busy');
-    this.af.classList.add('lock');
+    $('#camBusy').hidden = false;
     const params = { ...this.params, seed: Math.random() * 500 };
     try {
       if (params.flash > 0) await this.fireLight(true);
@@ -264,14 +303,21 @@ export class CameraView {
       // Zoom is a digital crop; keep zoomed shots at a shareable size.
       const up = Math.max(1, Math.min(MIN_EDGE, max) / Math.max(crop.w * w, crop.h * h));
       const ow = Math.max(2, Math.round(crop.w * w * up)), oh = Math.max(2, Math.round(crop.h * h * up));
-      this.engine.setSource(src, { mip: false });
+      if (!(await this.app.reader.load()) && params.flash > 0 && !this.warned) {
+        this.warned = true;
+        toast('Couldn\'t load the part that finds people, so there is no flash effect yet. Check your connection, or update your browser.', 5000);
+      }
+      const scene = await this.app.reader.read(src, w, h, { aim: this.aimIn(crop) });
       this.app.sourceOwner = null;
+      this.engine.setSource(src, w, h, scene);
       this.engine.render(params, ow, oh, { crop, mirror: this.mirror });
       src.close?.();
       const out = await finishPhoto(this.engine.canvas, { stamp: this.stamp });
+      this.engine.trim();
 
       // Image review, like the camera's LCD after a shot.
       this.ctx.drawImage(out.canvas, 0, 0, this.canvas.width, this.canvas.height);
+      out.canvas.width = out.canvas.height = 0;
       this.reviewUntil = performance.now() + 650;
       await this.app.roll.add({ blob: out.blob, thumb: out.thumb, w: out.w, h: out.h, name: nextFileName(), look: this.lookId, from: 'camera' });
     } catch (e) {
@@ -281,7 +327,7 @@ export class CameraView {
     } finally {
       this.busy = false;
       $('#camShutter').classList.remove('busy');
-      this.af.classList.remove('lock');
+      $('#camBusy').hidden = true;
     }
   }
 }

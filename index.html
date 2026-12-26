@@ -31,7 +31,7 @@
       <div class="stage" id="camStage">
         <div class="frame" id="camFrame">
           <canvas id="camCanvas"></canvas>
-          <div class="af" id="camAf"></div>
+          <div class="af idle" id="camAf"></div>
           <div class="hud">
             <div class="hud-row top-row">
               <button class="osd-btn" id="camFlash" aria-pressed="true" aria-label="Flash">
@@ -39,15 +39,17 @@
               </button>
               <button class="osd-btn" id="camAspect" aria-label="Aspect ratio"><span>4:3</span></button>
               <button class="osd-btn" id="camStamp" aria-pressed="false" aria-label="Date stamp"><span>DATE</span></button>
+              <button class="osd-btn" id="camHq" aria-label="Take a full-resolution photo with the phone's camera app" hidden><span>HQ</span></button>
               <span class="osd shots" id="camShots">[ 9999]</span>
             </div>
             <div class="zooms" id="camZooms" role="group" aria-label="Focal length"></div>
             <div class="hud-row bottom-row">
               <span class="osd"><b class="mode">P</b> <span id="camFocal">24mm</span> F1.8</span>
-              <span class="osd" id="camLookName">FLASH</span>
+              <span class="osd" id="camLookName">G7X</span>
               <span class="osd">ISO AUTO</span>
             </div>
           </div>
+          <span class="osd writing" id="camBusy" hidden>BUSY</span>
           <div class="blink" id="camBlink"></div>
         </div>
         <div class="notice" id="camNotice" hidden>
@@ -69,6 +71,7 @@
         </button>
       </div>
       <video id="camVideo" playsinline muted autoplay></video>
+      <input type="file" id="camNative" accept="image/*" capture="environment" hidden>
     </section>
 
     <!-- ───────── Convert ───────── -->
@@ -76,7 +79,7 @@
       <div class="empty" id="edEmpty">
         <div class="swap" aria-hidden="true"><span class="card a"></span><span class="arrow">→</span><span class="card b"></span></div>
         <h2>Turn your photos into G7X shots</h2>
-        <p>Pick photos from your library. They get the direct-flash, warm-skin, soft-glow treatment — processed on your device, never uploaded.</p>
+        <p>Pick photos from your library. You get the shot and the edit in one go: flash on you, a darker background, clean colours. It happens on your device; nothing is uploaded.</p>
         <button class="btn primary big" id="edPick">Choose photos</button>
         <p class="fine">or drop images anywhere on this page</p>
       </div>
@@ -84,7 +87,7 @@
         <div class="stage" id="edStage">
           <div class="frame" id="edFrame">
             <canvas id="edCanvas"></canvas>
-            <div class="af" id="edAf"></div>
+            <div class="af idle" id="edAf"></div>
             <span class="osd badge" id="edBadge" hidden>ORIGINAL</span>
             <button class="osd-btn compare" id="edCompare" aria-label="Hold to see the original">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M12 5a7 7 0 1 0 0 14Z"/><circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/></svg><span>HOLD</span>
