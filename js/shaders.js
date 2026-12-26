@@ -366,7 +366,7 @@ void main(){
   C *= uSat*(1.0 - mix(0.60, 0.35, skin)*(1.0-0.7*max(lamp, sky))*uStrength*smoothstep(0.78, 1.0, L));
   if(person*back > 0.01 && L > 0.62){      // white clothes are white. The cloth around here decides, or the creases of a cream shirt would look like stains
     vec3 near = toLab(toLin(textureLod(uImg, vUv, uDetailLod + 1.0).rgb), uWbS);
-    float col = min(C/max(L, 0.05), length(near.yz)/max(near.x, 0.05));
+    float own = C/max(L, 0.05), col = mix(min(own, length(near.yz)/max(near.x, 0.05)), own, smoothstep(0.060, 0.085, own));      // stripes and prints are no creases
     C *= 1.0 - 0.50*uStrength*person*back*smoothstep(0.62, 0.82, L)*(1.0 - smoothstep(0.028, 0.072, col));
   }
   C *= 1.0 - 0.90*min(lit.y, 0.6);                                        // gloss is white light
@@ -382,17 +382,19 @@ void main(){
   vec3 q = vec3(t, vec2(cos(h), sin(h))*C);
   q.yz += uWarm*vec2(0.006, 0.030)*smoothstep(0.0, 0.5, t)*(1.0 - 0.6*skin);
 
-  // --- back to RGB. A colour that does not fit the screen gets paler but keeps its
-  // hue: mixing it with grey instead would turn orange light pink. Clothes and
-  // things first give back the light they were given: a red dress stays red.
+  // --- back to RGB. A colour too bright for the screen first gives back most of the
+  // light it was given: a red dress stays red instead of turning pink. (Skin does
+  // not, but paint, lipstick and nails are not skin.) What still does not fit gets
+  // paler and keeps its hue: mixing it with grey would turn orange light pink.
   // (Paler versions of pure blue are just outside at first: hence the half percent.)
   vec3 rgb = fromLab(q);
+  float high = max(rgb.r, max(rgb.g, rgb.b));
+  if(high > 1.0){ q *= mix(max(pow(high, -0.30), min(L0/q.x, 1.0)), 1.0, max(tone, hair)); rgb = fromLab(q); }
   #define OUT(c) (min(c.r, min(c.g, c.b)) < -0.005*max(c.r, max(c.g, c.b)) || max(c.r, max(c.g, c.b)) > 1.001)
   if(OUT(rgb)){
-    float fits = 0.0, none = 1.0, less = max(q.x - L0, 0.0)*(1.0 - max(skin, hair));
-    #define FIT(m) fromLab(vec3(q.x - less*(1.0 - m*m*m*m), q.yz*m))
-    for(int i=0;i<7;i++){ float m = 0.5*(fits + none); vec3 c = FIT(m); if(OUT(c)) none = m; else fits = m; }
-    rgb = FIT(fits);
+    float fits = 0.0, none = 1.0;
+    for(int i=0;i<7;i++){ float m = 0.5*(fits + none); vec3 c = fromLab(vec3(q.x, q.yz*m)); if(OUT(c)) none = m; else fits = m; }
+    rgb = fromLab(vec3(q.x, q.yz*fits));
   }
   if(uGlow > 0.0){
     vec3 b = texture(uGlowTex, vUv).rgb; b *= b;

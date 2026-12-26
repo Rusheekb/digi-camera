@@ -88,6 +88,21 @@ for (const deep of [0, 0.5, 1]) {
 const drop = (place, look = 'g7x') => { state = 5; return plan(check(`background ${place}`, photo({ back: [150, 150, 160], cloth: [120, 40, 60] }), { place: PLACES[place] }), lookParams(look)).drop; };
 assert.ok(drop('indoors') > drop('day') + 0.2 && drop('day') > 0.1, `background indoors ${drop('indoors').toFixed(2)}, outdoors ${drop('day').toFixed(2)}`);
 assert.ok(drop('night', 'night') > drop('night') + 0.5, 'the Night look should be darker');
+// The light in the room has a colour of its own: what is known about the light on
+// the person must not hide a bluish wall, nor invent a yellow one.
+const wall = (back) => check('coloured wall', photo({ back }), { place: PLACES.indoors }).cast.v;
+assert.ok(wall([120, 132, 158]) < -0.02 && Math.abs(wall([135, 135, 135])) < 0.01 && wall([160, 142, 112]) > 0.01, `the light on a blue, grey and yellow wall: ${[[120, 132, 158], [135, 135, 135], [160, 142, 112]].map((c) => wall(c).toFixed(3))}`);
+
+// A sky that only gets darker towards the corners is sky up to the corners, also
+// when trees stand in it. Where it stopped, the photo would get an outline.
+const [corners, , , view] = photo({ noise: 0 });
+for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+  const i = y * W + x, dark = Math.min(Math.max((Math.hypot(x / W - 0.5, y / H - 0.4) - 0.36) / 0.24, 0), 1);
+  if (view.data[i * CLASSES]) (y > 0.65 * H ? [150, 140, 122] : y > 0.25 * H && x % 6 < 2 ? [70, 110, 60] : [120, 160, 178].map((c) => c * (1 - 0.9 * dark))).forEach((c, j) => { corners[i * 4 + j] = c; });
+}
+const { light, lightW } = check('dark corners', [corners, W, H, view], { place: PLACES.day }), top = Array.from({ length: lightW }, (_, x) => light[(2 * lightW + x) * 4 + 2]);
+assert.ok(Math.max(...top) < -0.5, `the top of the sky, from corner to corner: ${top.filter((_, x) => x % 8 === 0).map((v) => v.toFixed(1))}`);
+
 // A face of one flat colour (a drawing, a mask) gives numbers as well.
 const flat = signsOf(new Uint8Array(256 * 256 * 4).fill(150), Float32Array.from({ length: 478 * 3 }, () => 40 + 176 * rnd()));
 assert.ok(flat?.flat().every(Number.isFinite), `signs of a flat face: ${flat}`);

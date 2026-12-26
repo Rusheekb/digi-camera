@@ -376,7 +376,7 @@ function findSky(L, a, b, P, w, h) {
   flood(Array.from({ length: w }, (_, x) => x), 0.35);
   if (count <= 0.03 * n) return null;
   const sky = { mask: seen, blue: v / count < -0.010 };
-  if (dim.length > 0.2 * ends) flood(dim.slice(), 0.15);      // haze or an evening sky that only gets darker there, without an edge, goes on
+  flood(dim.slice(), 0.15);      // haze, an evening sky, a vignette: where it only gets darker, without an edge, the sky goes on
   return sky;
 }
 
@@ -715,7 +715,7 @@ export function analyse(rgba, w, h, { seg = null, faces: points = [], place = nu
   // Orange skin and yellowish whites say that it is the light, not the paint: then
   // the walls were lit by it as well, however vivid they are.
   const own = skin ? Math.hypot(skin.u, skin.v) : 0, bulb = own ? ramp(0.175, 0.21, own) * ramp(0.72, 0.84, Math.atan2(skin.v, skin.u)) * ramp(0.025, 0.06, castS.v) * (place ? place.indoors : 0) * skin.trust : 0;
-  if (castS !== cast) cast.v = Math.max(cast.v, 0.65 * castS.v * bulb);
+  if (castS !== cast) cast.v += Math.max(0.65 * castS.v - cast.v, 0) * bulb;
   const muted = Math.max(1 - ramp(0.06, 0.16, vivid / seen), bulb), lamplit = ramp(0.12, 0.45, orange / seen) * (1 - open) * muted;
   const lamps = findLamps(L, r, P, w, h, sky && open > 0.5 ? percentiles(L, sky.mask, [0.8])[0] : 0);
 

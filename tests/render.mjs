@@ -27,11 +27,11 @@ try {
     const face = (u, v) => ((u - 0.5) / 0.16) ** 2 + ((v - 0.34) / 0.17) ** 2 < 1;
     window.person = (u, v) => (face(u, v) ? 3 : ((u - 0.5) / 0.21) ** 2 + ((v - 0.29) / 0.20) ** 2 < 1 ? 1 : v > 0.52 && Math.abs(u - 0.5) < 0.3 ? 4 : 0);
     window.lum = (d, i) => (d[i * 4] * 0.25 + d[i * 4 + 1] * 0.65 + d[i * 4 + 2] * 0.10);
-    window.colour = (d, i) => {      // OKLab: how much colour, and its hue in degrees
+    window.colour = (d, i) => {      // OKLab: lightness, how much colour, and its hue in degrees
       const [r, g, b] = [0, 1, 2].map((j) => { const v = d[i * 4 + j] / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
       const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b), m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b), s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
       const x = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s, y = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
-      return { much: Math.hypot(x, y), hue: Math.atan2(y, x) * 180 / Math.PI };
+      return { light: 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s, x, y, much: Math.hypot(x, y), hue: Math.atan2(y, x) * 180 / Math.PI };
     };
   });
 
@@ -115,12 +115,48 @@ try {
   });
   for (const o of dress) assert.ok(o.turned < 8 && o.left > 0.85, `${o.what} clothes: ${o.turned.toFixed(0)} degrees off, ${(100 * o.left).toFixed(0)}% of the colour left`);
 
+  // And where the colour or the brightness of such cloth changes slowly, it has no
+  // border in it and no fold is turned inside out, however much light it gets.
+  const cloth = await page.evaluate(async () => {
+    const res = [];
+    for (const [name, a, b] of [['red', [150, 0, 1], [150, 30, 32]], ['green', [5, 110, 8], [40, 110, 42]], ['teal', [2, 100, 98], [40, 104, 100]], ['magenta', [140, 2, 110], [140, 40, 118]], ['blue', [6, 8, 150], [40, 44, 152]], ['folds of red', [90, 2, 3], [170, 4, 6]], ['folds of green', [4, 80, 6], [8, 160, 12]]]) for (const flash of [1, 1.6]) {
+      const r = await shoot((u, v) => { const k = person(u, v), t = (u - 0.2) / 0.6; return k === 4 ? a.map((x, j) => x + (b[j] - x) * t) : k === 3 ? [70, 46, 36] : k === 1 ? [20, 16, 14] : [60, 58, 56]; }, person, 'g7x', { flash });
+      const line = []; for (let x = 84; x < 216; x++) { const m = [0, 0, 0]; for (let y = 320; y < 380; y++) for (let j = 0; j < 3; j++) m[j] += r.after[(y * r.w + x) * 4 + j] / 60; line.push(colour(m, 0)); }
+      const most = (f) => 100 * Math.max(...line.slice(4).map((c, i) => f(c, line[i])));
+      res.push({ what: `${name}, light ${r.lift.toFixed(1)}`, step: most((c, d) => Math.hypot(c.light - d.light, c.x - d.x, c.y - d.y)), back: name.startsWith('folds') ? most((c, d) => d.light - c.light) : 0 });
+    }
+    return res;
+  });
+  for (const o of cloth) assert.ok(o.step < 2 && o.back < 0.5, `${o.what}: the cloth changes by ${o.step.toFixed(1)} within 4 pixels, and gets darker again by ${o.back.toFixed(1)}`);
+
+  // White clothes turn white, the stripes on them do not, however narrow.
+  const stripes = await page.evaluate(async () => {
+    const res = [], wide = 600;
+    for (const [name, c] of [['blue', [150, 205, 245]], ['mint', [160, 235, 190]], ['pink', [255, 170, 190]]]) for (const px of [5, 14]) {
+      const on = (x) => Math.floor(x / px) % 3 === 0, r = await shoot((u, v) => { const k = person(u, v); return k === 4 ? (on(u * wide) ? c : [240, 240, 240]) : k === 3 ? [200, 150, 125] : k === 1 ? [30, 24, 22] : [96, 90, 86]; }, person, 'g7x', {}, { w: wide, h: 800 });
+      let a = 0, b = 0; for (let x = 200; x < 400; x++) if (on(x) && on(x - 2) && on(x + 2)) { a += colour(r.before, 660 * r.w + x).much; b += colour(r.after, 660 * r.w + x).much; } res.push({ what: `${name}, ${px} pixels`, left: b / a });
+    }
+    return res;
+  });
+  for (const o of stripes) assert.ok(o.left > 0.8, `${o.what}: stripes on a white shirt keep ${(100 * o.left).toFixed(0)}% of their colour`);
+
   // A clown's nose is not skin: it stays red, also on reddish skin.
   const nose = await page.evaluate(async () => {
     const r = await shoot((u, v) => { const k = person(u, v); return k === 3 ? (Math.hypot((u - 0.5) * 3, (v - 0.36) * 4) < 0.15 ? [240, 52, 60] : [182, 122, 112]) : k === 4 ? [225, 225, 228] : [40, 36, 34]; }, person, 'g7x', {}, { known: true });
     const i = 144 * r.w + 150, a = colour(r.before, i), b = colour(r.after, i); return { turned: Math.abs(b.hue - a.hue), left: b.much / a.much };
   });
   assert.ok(nose.turned < 5 && nose.left > 0.85, `a red nose: ${nose.turned.toFixed(0)} degrees off, ${(100 * nose.left).toFixed(0)}% of the colour left`);
+
+  // Nor is a flag or a mark painted on a face: with more light it gets brighter, not pink.
+  const paint = await page.evaluate(async () => {
+    const res = [];
+    for (const [what, mark] of [['red', [214, 30, 45]], ['blue', [40, 80, 190]]]) {
+      const r = await shoot((u, v) => { const k = person(u, v); return k === 3 ? (Math.hypot((u - 0.5) * 3, (v - 0.32) * 4) < 0.07 ? mark : [140, 92, 68]) : k === 1 ? [30, 24, 22] : k === 4 ? [120, 120, 130] : [70, 64, 60]; }, person, 'g7x', { flash: 1.4 }, { known: true });
+      const i = 128 * r.w + 150, a = colour(r.before, i), b = colour(r.after, i); res.push({ what, turned: Math.abs(b.hue - a.hue), left: b.much / a.much, lift: r.lift });
+    }
+    return res;
+  });
+  for (const o of paint) assert.ok(o.turned < 8 && o.left > 0.85, `${o.what} paint on a face: ${o.turned.toFixed(0)} degrees off, ${(100 * o.left).toFixed(0)}% of the colour left`);
 
   // A burnt-out sky stays white right up to the person: no dark dots in it.
   const dots = await page.evaluate(async () => {
@@ -166,6 +202,6 @@ try {
   assert.ok(noise.clean < 0.006 && noise.noisy > 0.010 && noise.noisy < 0.022, `noise in a picture of leaves: ${noise.clean.toFixed(4)}, with noise of 0.015 added: ${noise.noisy.toFixed(4)}`);
 
   assert.deepEqual(errors, [], 'no console errors');
-  console.log(`render test passed (strength 0: ${still.toFixed(2)}, blots: ${blots.toFixed(1)}, steps: ${steps.most.toFixed(2)} / ${steps.mean.toFixed(2)}, haze: ${haze.toFixed(1)}, nose: ${nose.turned.toFixed(0)} degrees, ${(100 * nose.left).toFixed(0)}%, strong colours: ${Math.max(...edges.map((o) => o.fall)).toFixed(1)}, clothes: ${Math.max(...dress.map((o) => o.turned)).toFixed(0)} degrees, ${(100 * Math.min(...dress.map((o) => o.left))).toFixed(0)}%, dots: ${(100 * dots).toFixed(2)}%, street: ${street.map((o) => o.now.toFixed(0)).join(' ')}, leaves: ${Math.max(...leaves.map((o) => o.from - o.to)).toFixed(1)} degrees, noise: ${noise.clean.toFixed(4)} / ${noise.noisy.toFixed(4)})`);
+  console.log(`render test passed (strength 0: ${still.toFixed(2)}, blots: ${blots.toFixed(1)}, steps: ${steps.most.toFixed(2)} / ${steps.mean.toFixed(2)}, haze: ${haze.toFixed(1)}, paint: ${paint.map((o) => `${o.turned.toFixed(0)} degrees ${(100 * o.left).toFixed(0)}%`).join(', ')}, nose: ${nose.turned.toFixed(0)} degrees, ${(100 * nose.left).toFixed(0)}%, cloth: ${Math.max(...cloth.map((o) => o.step)).toFixed(1)} / ${Math.max(...cloth.map((o) => o.back)).toFixed(1)}, stripes: ${(100 * Math.min(...stripes.map((o) => o.left))).toFixed(0)}%, strong colours: ${Math.max(...edges.map((o) => o.fall)).toFixed(1)}, clothes: ${Math.max(...dress.map((o) => o.turned)).toFixed(0)} degrees, ${(100 * Math.min(...dress.map((o) => o.left))).toFixed(0)}%, dots: ${(100 * dots).toFixed(2)}%, street: ${street.map((o) => o.now.toFixed(0)).join(' ')}, leaves: ${Math.max(...leaves.map((o) => o.from - o.to)).toFixed(1)} degrees, noise: ${noise.clean.toFixed(4)} / ${noise.noisy.toFixed(4)})`);
 } catch (e) { failed = true; console.error(e); } finally { await app.close(); }
 process.exit(failed ? 1 : 0);
