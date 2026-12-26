@@ -6,13 +6,13 @@ This document says what the look is, why people like it, what the edit does in n
 
 ## In short
 
-1. **It is a change of light, not a colour filter.** The person is lit from the front; everything behind them stays as it was or gets darker. Nearly every good example does this, and no colour preset can.
+1. **It is a change of light, not a colour filter.** The person is lit from the front, face and body alike; everything behind them stays as it was or gets darker. Nearly every good example does this, and no colour preset can.
 2. **It is neutral.** Whites are white. Colour casts are taken out, not added. The only warm things are skin, lamps and sunsets.
 3. **It is clean.** True black, no fade, no grain, no haze, no light leaks. Hair, lashes and fabric are crisp; skin is smooth but not blurred.
-4. **Skin glows.** Forehead, cheekbones, nose and shoulders have bright, pale highlights. The base tone keeps its depth.
+4. **Skin glows.** Forehead, cheekbones, nose and shoulders have small, pale highlights. The tone between them stays rich: golden or brown, never grey and never orange.
 5. **It is not vintage.** Apps that offer a G7X effect keep it apart from their vintage and film filters.
 
-The version of digi before this one got points 2, 3 and 5 wrong: it tinted the whole picture warm, muted the colours and pulled the highlights down. That is a film look, and it is why the results looked old and orange.
+The first versions of digi got points 2, 3 and 5 wrong: they tinted the whole picture warm, muted the colours and pulled the highlights down. That is a film look, and it is why the results looked old and orange.
 
 ## What this is based on
 
@@ -23,8 +23,12 @@ The version of digi before this one got points 2, 3 and 5 wrong: it tinted the w
 | Reddit posts about the G7 X | 97 |
 | YouTube tutorials and reviews, read as transcripts | 7 |
 | Photos supplied as the target for this project | 4 |
+| Finished photos measured region by region | 402 with flash (141 indoors, 129 at night, 99 at sunset, 33 by day), 349 without |
+| Faces sorted by eye into light, medium, tan and deep skin | 701: 554 from finished photos, 147 from stock photos |
 
-In 90 of the 113 pairs the photo is the same before and after, so face, body, hair, clothes and background could be compared one by one. Colours are given in OKLab: lightness L from 0 to 1, colour strength C, hue in degrees.
+In 90 of the 113 pairs the photo is the same before and after, so face, body, hair, clothes and background could be compared one by one.
+
+**The numbers in this document.** Brightness changes are given in stops, as on a camera: one stop more is twice the light, one stop less is half. Colours are given in OKLab, a way of writing colours that follows what the eye sees: lightness L from 0 (black) to 1 (white), colour strength C from 0 (grey) to about 0.3 (very strong), and hue as an angle: about 30 degrees is red, 45 the orange of skin, 110 yellow, 260 blue.
 
 **How far to trust it.** The pairs come from compressed video, so grain and sharpness are only judged roughly. Some tutorials are advertising. Pages marked *(summary)* were only read as search-result summaries. That something is popular *because* of a trait is what people say; it was not proven. None of the collected images are in this repository; they belong to the people who made them.
 
@@ -70,7 +74,7 @@ What people set on a real G7 X, from three detailed tutorials that mostly agree 
 | Person in dull light or backlit | +0.7 to +2.7 stops, up to +4 for very dark ones |
 | Person who is already bright | left alone (within about half a stop) |
 | Background | held, or 1 to 3 stops darker. Near things keep more light than far things, as with a real flash |
-| White clothes | neutral, L about 0.8. A colour cast on them falls, for example from 15 to 4 or 7 to 3 (Lab) |
+| White clothes | neutral, L about 0.8. A colour cast on them falls, for example from 15 to 4 or from 7 to 3 (colour strength in Lab, an older system whose numbers are roughly a hundred times larger) |
 | Blacks | the darkest 5% stay black or get blacker, with a handful of exceptions |
 | Skin hue | ends at about 39 to 45 degrees, whether it was grey, mauve or orange before |
 | Skin colour strength | about 0.07 to 0.11. Too orange goes down, too grey goes up. Highlights have *less* colour than the base tone |
@@ -78,13 +82,26 @@ What people set on a real G7 X, from three detailed tutorials that mostly agree 
 | Grain, fade, vignette, haze | none added |
 | Strength people keep | 47 to 80% of full in most demos. A photo that already had flash gets 3 to 5% |
 
+### What finished photos look like, measured
+
+The pairs show what the edit changes. The finished flash photos show where it should end up.
+
+| What | In finished flash photos |
+| --- | --- |
+| Brightness of the face (L) | light skin 0.73, medium 0.67, tan 0.63, deep 0.56 |
+| Colour of the face | strength 0.07 for light skin, 0.09 to 0.10 for the others. Hue 43 to 47 degrees for everyone |
+| Highlights on the face | the brightest 5% are 0.10 above the usual tone, the brightest 1% 0.14 above. They have about 80% of its colour |
+| Lips | a quarter more colour than the skin and 17 degrees redder |
+| Background (L) | night 0.15, indoors 0.26, sunset 0.52, day 0.59 |
+| Background with distance | half a stop darker right beside the person, about one and a half stops far away |
+
 The four target photos of this project fit: faces at L 0.54 to 0.65, colour strength 0.08 to 0.12, hue 36 to 44 degrees; white clothes near neutral at L 0.8.
 
 ### What makes it look vintage or orange instead
 
 Measured on the examples that do look that way:
 
-- Warmth over the *whole* picture. One preset sold as "G7X" takes a white top from colour strength 3 to 12.
+- Warmth over the *whole* picture. One preset sold as "G7X" takes a white top from colour strength 3 to 12 (in Lab again).
 - Lifted blacks and capped whites. Film presets put the darkest 1% at 13 to 30 of 255 and the brightest at 199 to 236.
 - Muted colours with teal skies, grain, blur and bloom. One creator turns Tezza's default grain from 65 to 19, and its blur and bloom to zero.
 
@@ -94,51 +111,99 @@ Skin that turns [orange](https://www.youtube.com/watch?v=5kykPMo_Xo4) when satur
 
 ## From finding to code
 
-Reading a photo happens in [`js/scene.js`](../js/scene.js), in a background thread, on a copy of 512 pixels. Rendering happens in [`js/shaders.js`](../js/shaders.js) on the graphics chip at full resolution. The numbers of each look are in [`js/looks.js`](../js/looks.js).
+Reading a photo happens in a background thread. [`js/segment.js`](../js/segment.js) and [`js/faces.js`](../js/faces.js) find people and faces on a copy of at most 1024 pixels on the long edge, [`js/scene.js`](../js/scene.js) works out light and colour on one of at most 512. Only the noise is measured on the full photo, in [`js/engine.js`](../js/engine.js). Rendering happens in [`js/shaders.js`](../js/shaders.js) on the graphics chip at full resolution. The numbers of each look are in [`js/looks.js`](../js/looks.js).
+
+**Light**
 
 | Finding | What digi does | Where |
 | --- | --- | --- |
-| Person and background are lit separately | A small neural network finds skin, hair, face and clothes. The masks are stored as functions of the photo's own colours, so they follow hair and shoulders closely at any size | `segment.js`, `guidedCoefficients`, `vote` |
-| The room is under-exposed, the flash tops the person up | The same sum as in the camera: background gain, flash gain, and more flash where the room light was missing. Calculated so that nothing can clip | `drop`, `flash`, `flat` |
-| Dull faces gain a lot, bright ones nothing | A table from lightness before to lightness after, read off the pairs | `FACE_FROM`, `FACE_TO` |
-| Black hair and clothes stay black | They get less light the darker they are compared with the skin next to them | `subjectShift` |
-| Light falls off with distance | Things next to the person and at the bottom of the frame catch some light; the sky gets none. Lamps and candles keep their brightness | `spill`, `findSky`, `findLamps` |
-| Frontal light has a shape | Slightly darker toward the edges of the body, brighter on cheekbones and nose | `round`, `form`, `shine` |
-| Whites are neutral, casts go | The colour of the light is estimated once for the room and once for the person. The person gets a neutral flash; the background keeps part of a sunset or of lamp light | `estimateCast`, `wb`, `keepWarm`, `keepCool` |
-| Skin ends at one hue, with healthy colour | Hue moves toward 43 degrees, colour strength toward a target that depends on lightness. Lips, eyes, jewellery and a red phone are left out | `skinHue`, `skinSat`, `tan` |
-| Clean, crisp files | Noise is measured on plain patches at full size and removed where it is, most of all where a dark face is lifted. Sharpening leaves noise and outlines alone | `noiseOf`, `clean`, `sharp`, `clarity` |
-| True black and white | The result is predicted on a sample of the photo to place both ends | `punch`, `blacks` |
-| People keep 60 to 80% | `strength` is 0.8 by default. It scales the light itself; blending with the original instead would add haze | `SCALED` |
+| Person and background are lit separately | A small neural network finds hair, skin, face and clothes; small people and faces get a second, closer look. Its rough outline is turned into a rule such as "in this spot, pixels of this colour belong to the person". The rule is applied to the full-size photo, so the outline follows hair and shoulders closely at any size | `segment.js`, `guidedCoefficients`, `vote`, `mend` |
+| The room is under-exposed, the flash tops the person up | The same as in the camera: less light behind, more light in front. The calculation can never push a bright area to pure white or a dark one to pure black. A table gives the brightness the background gets from the one it had, taken from finished photos: one for rooms and night, one for outdoors by day and at sunset. Light walls stay light | `drop`, `flash`, `BACK_IN`, `BACK_OUT` |
+| Dull faces gain a lot, bright ones nothing | A table from the brightness a face has to the one it gets, for light, tan and deep skin | `FACE_FROM`, `FAIR_TO`, `FACE_TO`, `DEEP_TO` |
+| The light comes from the front | 478 points are placed on each face, and 468 of them give its shape. digi works out where the light in the photo comes from and replaces part of it with light from the camera. Neck, chest and arms are brought closer to the level of the face, by at most three quarters of the difference | `shapeOf`, `relightFace`, `mould`, `even` |
+| Small, pale highlights | They go where the face points at the camera, and to bumps that already shine. They have less colour than the skin around them. On arms and shoulders they are weaker, on deep skin stronger | `shine` |
+| Black hair and clothes stay black | The darker something is compared with the skin next to it, the less light it gets. Brown, red and blonde hair gets more, blonde hair in the shade as well | `subjectShift`, `takes`, `blond` |
+| Flash fades with distance | Things next to the person and at the bottom of the frame keep some of the light. Lamps and candles keep their brightness | `spill`, `findLamps` |
+| The sky must not be darkened like a wall | A day sky gets a little deeper, an evening sky richer. A burnt-out sky stays white. Where a sky slowly gets darker toward the corners it is followed to the end, so that it has no visible border. A person who is only an outline against it stays one | `findSky`, `airy`, `dusk`, `silhouette` |
+
+**Colour**
+
+| Finding | What digi does | Where |
+| --- | --- | --- |
+| Whites are neutral, casts go | The colour of the light is worked out once for the room and once for the person, who gets a neutral flash. The background keeps part of a sunset or of lamp light | `estimateCast`, `wb`, `keepWarm`, `keepCool` |
+| A dim room in lamplight is brown, not orange | Where its walls are very strongly orange, that colour is reduced to a moderate one. The lamps keep theirs. If skin is orange and even white things are yellowish, more of the lamp's colour is taken out of the whole room | `mellow` |
+| Skin has one hue and a healthy strength of colour | Both move toward what finished photos have at this brightness. Too much colour goes almost completely, since that is what looks orange. Shoulders, arms and legs are a little richer and more golden than the face, as in the finished photos. Lips, eyes, painted nails, marks painted on a face, jewellery and a red phone are left out | `TONE_H`, `TONE_C`, `skinHue`, `skinSat`, `tan` |
+| Fresh lips | They keep their own hue and get a little more colour, unless there is lipstick on them | `FS_GRADE` |
+| Clear colours, not loud ones | Blue skies and greens get deeper; how much colour can be added to anything is limited. Leaves stay green. A colour the screen cannot show at its new brightness gives way a little in brightness and in strength, so red and blue clothes stay red and blue | `deep`, `vib`, end of `FS_GRADE` |
+
+**Finish**
+
+| Finding | What digi does | Where |
+| --- | --- | --- |
+| Clean, crisp files | Noise is measured at full size on 48 small patches spread over the photo and up to 16 on skin; the quietest ones count. It is removed by that amount, once for the person and once for the rest, most of all where a dark face is lifted. Leaves and cloth are not taken for noise. Sharpening leaves noise and outlines alone | `noiseOf`, `clean`, `sharp`, `clarity` |
+| True black and white | digi first calculates the result for a small sample of the pixels and then sets the darkest tone to black and the brightest to white | `punch`, `veil` |
+| People keep 47 to 80% of the effect, mostly | `strength` is 0.8 by default. It scales the light itself; blending with the original instead would add haze | `SCALED` |
+
+The network also says what kind of place this is: indoors, night, golden hour or daylight. That decides how dark the background may get and whether warm light is a fault or the point of the photo.
 
 A look only changes these numbers. `Night` lets the background fall to black, `Sunset` keeps the sky, `Day` is fill flash, `Soft` is for people who want it glowy, and `Clean` is only the edit, for photos that already had flash.
 
-Silhouettes are recognised and left as silhouettes. If the network is unsure where a person ends, the flash fades out there instead of leaving a visible border. digi never changes the shape of anything.
+If digi is unsure where a person ends, the flash fades out there instead of leaving a visible border (`looseBorders`). It never changes the shape of anything.
 
 ## How close it gets
 
+### Measured
+
 Compared with what the real apps made of the same photos (up to 63 photos). The number is the distance between the typical colour of each region in OKLab, times 100: 2 is hard to see, 10 is obvious.
 
-| Region | Photo before | digi before this version | digi now |
+"The orange version" is digi before this rework, described under [In short](#in-short).
+
+| Region | Photo before | The orange version | digi now |
 | --- | --- | --- | --- |
-| Face | 15.3 | 13.6 | **8.4** |
-| Other skin | 14.2 | 12.6 | **8.2** |
-| Clothes | 10.2 | 10.1 | **6.5** |
-| Background | 12.1 | 10.6 | **8.8** |
+| Face | 15.3 | 13.6 | **7.2** |
+| Other skin | 14.2 | 12.6 | **7.5** |
+| Clothes | 10.2 | 10.1 | **6.2** |
+| Background | 12.1 | 10.6 | **7.6** |
 | Skin, colour only | 2.4 | 2.9 | **1.5** |
-| Distribution of light and dark | 8.3 | 9.2 | **7.4** |
-| Hair | 5.5 | 7.1 | **6.1** |
+| Distribution of light and dark | 8.3 | 9.2 | **6.6** |
+| Hair | 5.5 | 7.1 | **5.2** |
 
-The old version moved skin colour, tones and hair *away* from the real thing. The new one still leaves hair slightly further from the apps' result than no edit would. The apps also differ from each other, so zero is not possible.
+The orange version moved skin colour, tones and hair *away* from the real thing. The apps also differ from each other, so zero is not possible. These pairs were also used to set the numbers: the table shows how well digi fits them, not how it does on new photos.
 
-These pairs were also used to set the numbers. The table shows how well digi fits them, not how it does on new photos.
+### Judged blind
+
+Numbers only say how close the typical colours are. So after each round of work the pictures were also laid side by side without names, in shuffled order, and compared by AI models that were not told which was which. They are not people, and their points are opinions. They show which version is better, not how good a photo is.
+
+| Round | Photos | Compared | Result |
+| --- | --- | --- | --- |
+| 1 | 26 | orange version and rework | rework preferred on 25, by both judges |
+| 2 | 26 | orange version and rework | rework preferred on 25, by both judges. Quality 3.0 → 7.0 of 10 |
+| 3 | 26, not used before | orange version and rework | rework preferred on all 26, by both judges. Quality 3.2 → 7.1, likeness to the example photos 2.8 → 6.4. On a scale from 0 to 3: orange 2.6 → 0.3, vintage 2.3 → 0.1 |
+| 4 | 40 | two states of the rework | a draw |
+| 5 | 40 | two states of the rework | newer one better on 17, worse on 2, the same on 21 |
+| 6 | 40 random snapshots, not used before | orange version and two states of the rework | both states above the orange version on all 40, by both judges. Quality 3.4 → 6.9. The two states looked the same on 37 and 38 |
+| 7 | 40 random snapshots, not used before | two states of the rework | newer one better on 10 and 14, worse on 2 and 3, the same on 28 and 23. Quality 6.0 → 6.5 |
+
+The snapshots of rounds 6 and 7 come from a public collection of everyday photos ([Open Images](https://storage.googleapis.com/openimages/web/index.html)): blurry, crowded, badly lit. In round 7 the newer state was called better than the untouched photo on 37 and 36 of 40.
+
+**Next to the real apps** digi usually comes second. On 15 photos that were also edited by one of the apps above, the app's picture was put first on 14 in round 1 and on 10 in round 6 (quality 7.1, digi 6.0). From the pictures, the apps seem to redraw the light with an image model: it follows every fold and muscle, puts real gloss on skin and throws a shadow on the wall. digi changes the light of the pixels that are there. In return it is the more careful one: in round 6 the app's picture was marked as orange or vintage on 6 of the 15, digi's on 2 in the older state and on none in the newer one.
+
+**What still goes wrong.** A judge who only looked for faults found one that an ordinary user would notice on 22 of the 40 snapshots of round 7, and called 7 of the 40 results bad. Some of those faults are fixed since, among them torn patches of light on people out of focus and face paint that made hair and leaves pink. These remain:
+
+- The outline of a person is sometimes wrong: flowers next to a face are lit like hair, a small hand is missed and stays dark.
+- A face under a hat stays rather dark. A face with the sun behind it can stay milky.
+- Two lamps of different colours on one face cannot be fully sorted out.
+- Gold face paint is taken for skin in yellow light, orange nail polish turns skin-coloured, and a painted mark can fade when the whole photo is very orange.
+- Photos that are already bright and clean change only a little. That is on purpose, but it is less of a transformation than people may expect.
+- What is blurry stays blurry.
 
 ## Skin of every depth
 
 Flash and careless filters wash deep skin out. Two things look alike to a computer: deep skin in good light, and light skin in bad light. The first must not be brightened much, the second must.
 
-digi looks at each face for cues that do not change with exposure: how far the shine stands out from the base tone, how much colour the shine has compared with it, and how colourful the base tone is. Friends in one photo are compared with each other, since they stand in the same light, and each gets their own amount of flash. The weights were fitted to 568 photos.
+digi looks at each face for signs that do not change with exposure: how far the teeth and the shine stand out from the skin, how dark the brows and pupils are against it, how the lips differ from it in brightness and colour, how reddish the whites of the eyes look, and how colourful the skin is for its brightness. Signs that cannot be seen, like teeth in a closed mouth, do not count. Friends in one photo are compared with each other, since they stand in the same light, and each gets their own amount of flash. The weights were fitted to 701 faces, each of them also in four other kinds of light. One of the signs is an older score, for shine and colour, that was fitted to 568 photos.
 
-It is a guess and it is sometimes wrong. On 174 stock portraits sorted by eye, it recognised 26 of 28 people with deep skin and 5 of 9 with brown skin; 21 of the 137 others got noticeably less flash than they should have. Mistakes were allowed to lean that way on purpose. The `Flash` slider corrects them. Strongly coloured light (neon, one orange lamp) is the hardest case. The network itself is also somewhat less exact for the darkest skin, see [model/README.md](../model/README.md).
+It is a guess and it is sometimes wrong. On 147 stock portraits sorted by eye it recognised 27 of 30 people with deep skin, and took 7 of the 117 others for it, 4 of those with brown skin. All of these portraits were also used for the fit, so expect less on new photos. In a test with faces left out of the fit, it put a deep and a lighter skin tone in the right order in 94 to 97 of 100 cases. The `Flash` slider corrects mistakes. Strongly coloured light (neon, one orange lamp) is the hardest case. The network itself is also somewhat less exact for the darkest skin, see [model/README.md](../model/README.md).
 
 ## What this does not do
 
