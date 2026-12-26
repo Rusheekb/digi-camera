@@ -11,7 +11,7 @@ try {
     const [{ analyse, CLASSES }, { lookParams }, { Engine }] = await Promise.all(['scene', 'looks', 'engine'].map((f) => import(`/js/${f}.js`)));
     const engine = new Engine();
     // draw(x, y) in 0..1 gives a colour; classes(x, y) says what is there: 0 background, 1 hair, 2 body, 3 face, 4 clothes, or a mixture [[class, share], ...].
-    window.shoot = async (draw, classes, look, over = {}, { w = 300, h = 400, place = null, known = false } = {}) => {
+    window.shoot = async (draw, classes, look, over = {}, { w = 300, h = 400, place = null, known = false, change = null } = {}) => {
       const c = document.createElement('canvas'); c.width = w; c.height = h;
       const g = c.getContext('2d'), im = g.createImageData(w, h), data = new Uint8Array(w * h * CLASSES);
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -21,6 +21,7 @@ try {
       g.putImageData(im, 0, 0);
       const scene = analyse(im.data, w, h, { seg: { w, h, data, box: { x: 0, y: 0, w: 1, h: 1 } }, place });
       if (known) scene.face = Uint8Array.from({ length: w * h * 4 }, (_, i) => [128, data[(i >> 2) * CLASSES + 3], 128, 0][i % 4]);      // as if the shape of the face were known
+      change?.(scene, w);
       const out = await engine.develop(c, w, h, scene, { ...lookParams(look), ...over, seed: 1 }, w, h, {});
       return { before: im.data, after: out.getContext('2d').getImageData(0, 0, w, h).data, w, h, lift: engine.plan.lift };
     };
@@ -128,6 +129,19 @@ try {
     return res;
   });
   for (const o of cloth) assert.ok(o.step < 2 && o.back < 0.5, `${o.what}: the cloth changes by ${o.step.toFixed(1)} within 4 pixels, and gets darker again by ${o.back.toFixed(1)}`);
+
+  // The dark side of an arm in a dark room: the slope of the mask says how the two
+  // sides of an outline differ. Where no outline is near, it must not change the light.
+  const arm = await page.evaluate(async () => {
+    const half = (x) => { const [b] = new Uint32Array(Float32Array.of(x).buffer), e = ((b >>> 23) & 255) - 112; return e <= 0 ? 0 : ((b >>> 16) & 0x8000) | (e << 10) | ((b >>> 13) & 1023); };
+    const light = async (slope) => {
+      const r = await shoot((u, v) => { const k = person(u, v); return k === 3 ? [190, 88, 30] : k === 4 ? [31, 8, 2] : k ? [16, 11, 8] : [38, 20, 9]; }, (u, v) => (person(u, v) === 4 ? 2 : person(u, v)), 'g7x', { sharp: 0, clarity: 0 },
+        { change: (scene, w) => { for (let y = 270; y < 340; y++) for (let x = 110; x < 190; x++) [0, slope, 0, 0.95 - slope * 8 / 255].forEach((c, j) => { scene.person[(y * w + x) * 4 + j] = half(c); }); } });
+      let sum = 0; for (let y = 290; y < 320; y++) for (let x = 130; x < 170; x++) sum += lum(r.after, y * r.w + x) / 1200; return sum;
+    };
+    return [await light(0), await light(-1.5), await light(1.5)];
+  });
+  assert.ok(Math.max(...arm) - Math.min(...arm) < 1, `the dark side of an arm is lit differently: ${arm.map((v) => v.toFixed(1))}`);
 
   // White clothes turn white, the stripes on them do not, however narrow.
   const stripes = await page.evaluate(async () => {

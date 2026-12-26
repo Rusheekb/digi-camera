@@ -279,6 +279,12 @@ void main(){
   vec4 mk = texture(uPerson, s);
   float share = clamp(dot(mk.rgb, px.rgb) + mk.a, 0.0, 1.0), steep = length(mk.rgb);
   float edge = uHasPerson*smoothstep(0.55, 0.80, steep)*(1.0 - smoothstep(2.6, 4.2, steep))*smoothstep(0.02, 0.10, share)*(1.0 - smoothstep(0.93, 0.99, share))*(1.0 - smoothstep(0.02, 0.12, at.vague));      // only where the two sides differ a lot and the outline is certain
+  #define MASK(q) maskAt(uPerson, q, textureLod(uSrc, q, uGuideLod).rgb)
+  if(edge > 0.0){      // and where there is an outline: further inside, that slope is only shade, and an arm would get a dark stripe along its edge
+    vec2 r = uPx*uCrop.zw*max(3.0, 5.0*uScale);
+    vec4 near = vec4(MASK(s + vec2(r.x, 0.0)), MASK(s - vec2(r.x, 0.0)), MASK(s + vec2(0.0, r.y)), MASK(s - vec2(0.0, r.y)));
+    edge *= smoothstep(0.06, 0.18, max(max(near.x, near.y), max(near.z, near.w)) - min(min(near.x, near.y), min(near.z, near.w)));
+  }
   if(edge > 0.0){
     vec3 dir = mk.rgb/(steep*steep);
     float f = toLab(toLin(clamp(px.rgb + dir*(1.0-share), 0.0, 1.0)), uWbS).x, b = toLab(toLin(clamp(px.rgb - dir*share, 0.0, 1.0)), uWbB).x;
@@ -290,7 +296,6 @@ void main(){
   // mixture is never known, and a pixel too bright here draws a line around people.
   if(uHasPerson*steep > 0.35){
     vec2 e = uPx*uCrop.zw*max(1.5, 2.2*uScale);
-    #define MASK(q) maskAt(uPerson, q, textureLod(uSrc, q, uGuideLod).rgb)
     vec2 g = vec2(MASK(s + vec2(e.x, 0.0)) - MASK(s - vec2(e.x, 0.0)), MASK(s + vec2(0.0, e.y)) - MASK(s - vec2(0.0, e.y)));
     float here = smoothstep(0.15, 0.45, length(g)); g = normalize(g + 1e-6);
     if(here > 0.0){
