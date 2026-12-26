@@ -6,8 +6,8 @@ It lights the person like a flash would, takes the background a step darker, rem
 
 It works best on photos with people in them. Food, pets and places get the edit without the flash.
 
-- **Camera**: a live viewfinder that already shows the finished look. Flash, focal length (24/35/50/85mm), aspect ratio and an optional date stamp, like the back of a compact.
-- **Convert**: pick photos you already have. Six looks, thirteen sliders, hold to compare, tap something to put the flash on it, save one or all at full resolution.
+- **Camera**: a live viewfinder that already shows the light and colours of the finished photo. Flash, focal length (24/35/50/85mm), aspect ratio and an optional date stamp, like the back of a compact.
+- **Convert**: pick photos you already have. Six looks, thirteen sliders, hold to compare, tap something to put the flash on it, save one photo or a whole batch at full resolution (up to 4096 px).
 - **Roll**: everything you shoot or convert, stored on the device.
 
 Everything runs in the browser on your device. Photos are never uploaded and nothing is reported anywhere. The first visit downloads 6 MB that find people and faces. After that it works offline, and it installs to the home screen.
@@ -26,7 +26,10 @@ Then open http://localhost:5173. Cameras only work on `https://` or `localhost`,
 
 On a phone, use the browser's *Add to Home Screen* to install it.
 
-**Updates.** When you publish a change, people who already have the app get it by themselves. It is fetched in the background as a whole and used from the next start. Two things to remember when you change files: a new file the app needs goes into the list `SHELL` in [`sw.js`](sw.js), and a changed network needs its new size in `FILES` in [`js/segment.js`](js/segment.js).
+**Updates.** When you publish a change, people who already have the app get it by themselves. It is fetched in the background as a whole and used from the next start. If it arrives within the first minute and nothing has been tapped yet, the app restarts itself with it at once. Two things to remember when you change files:
+
+- A new file the app needs goes into the list `SHELL` in [`sw.js`](sw.js).
+- A changed network needs its new size in `FILES` in [`js/segment.js`](js/segment.js). If the size stays the same, give the network cache a new name instead (the same one for `CACHE` in `js/segment.js` and `MODEL` in `sw.js`), or people keep the old file.
 
 ## Looks
 
@@ -45,22 +48,22 @@ All looks are plain sets of numbers in [`js/looks.js`](js/looks.js). Add your ow
 
 ## How it works
 
-1. **Read** ([`js/scene.js`](js/scene.js), in a background thread): one small neural network finds the people, their skin, hair and clothes, and whether the photo was taken indoors, at night, at golden hour or in daylight. Two more ([`js/faces.js`](js/faces.js)) find each face and its shape. From that and the photo itself, digi works out the colour of the light, how bright each face is, where the sky and the lamps are, and how noisy the file is.
-2. **Clean** ([`js/shaders.js`](js/shaders.js)): noise is removed where it was measured, skin is smoothed, edges are left alone.
+1. **Read** ([`js/scene.js`](js/scene.js), in a background thread): one small neural network finds the people, their skin, hair and clothes, and whether the photo was taken indoors, at night, at golden hour or in daylight. Two more ([`js/faces.js`](js/faces.js)) find each face and its shape. From that and the photo itself, digi works out the colour of the light, how bright each face is, and where the sky and the lamps are.
+2. **Clean** ([`js/engine.js`](js/engine.js), [`js/shaders.js`](js/shaders.js)): noise is measured on the full-size photo, once for the person and once for the rest, and removed by that amount. Skin is smoothed, edges are left alone.
 3. **Light**: the background is under-exposed and the person topped up with flash, the way the camera does it. Dull faces gain a lot, bright ones hardly change. On a face the light follows its shape, so forehead, nose and cheekbones catch it.
-4. **Colour**: white balance for the person and the room separately, natural skin, fresh lips, deeper skies and greens.
+4. **Colour**: white balance for the person and the room separately, natural skin, fresh lips, deeper greens and blues. Vivid clothes keep their colour, however much light they get.
 5. **Finish**: true black and white, contrast, sharpening.
 
-Steps 2 to 5 run on the graphics chip (WebGL 2) at full resolution. The viewfinder uses the same steps on a smaller picture.
+Steps 2 to 5 run on the graphics chip (WebGL 2) at full resolution. The viewfinder uses the same steps on a smaller picture, but skips step 2 and reads the scene more roughly, so that it keeps up.
 
 The networks and the engine that runs them are in [`model/`](model/README.md): where they come from, their licence, how exact and how fast they are. They find faces. They do not recognise anyone.
 
 ## Limits worth knowing
 
 - **The light is calculated, not real.** Where a photo is black, nothing can be brought back. For real light, the camera also flashes the screen (front camera) or the phone's LED (rear camera, where the browser allows it).
-- **It needs a fairly recent browser** to find people: Chrome 91, Firefox 114, Safari 16.4 or newer. Older ones still get the colour edit, without the flash. The tests only run in Chromium.
+- **It needs a fairly recent browser** to find people: Chrome 91, Firefox 114, Safari 16.4 or newer. Somewhat older ones (from about Chrome 89, Firefox 89 and Safari 15) still get the colour edit, without the flash. Before that the app does not run. The tests only run in Chromium; it has not been tried on a real phone, in Safari or in Firefox.
 - **It guesses how deep someone's skin is** so that it does not wash it out, and it can guess wrong. `Flash` corrects it.
-- **Still resolution depends on the browser.** Android Chrome can take a full-resolution still. iOS Safari only gives video frames, about 2 to 3 MP. The `HQ` button opens the phone's own camera app instead and converts that photo. Zoom is a digital crop.
+- **Still resolution depends on the browser.** Android Chrome can take a full-resolution still. iOS Safari before 18.4 only gives video frames, about 2 to 3 MP; newer versions can take a still as well. The `HQ` button opens the phone's own camera app instead and converts that photo. Zoom is a digital crop.
 - **Converted photos carry no EXIF** and are capped at 4096 px on the long edge.
 
 ## Test
@@ -72,7 +75,7 @@ npm test
 Needs [Playwright](https://playwright.dev) (`npm install`, then `npx playwright install chromium`) and takes about four minutes. It runs four scripts, which also work on their own with `node tests/<name>.mjs`:
 
 - `scene`: how photos are read and what is planned for them, without a browser
-- `render`: pictures whose result is known in advance: no change at strength 0, no steps in skies, no blots, no dark dots
+- `render`: pictures whose result is known in advance: no change at strength 0, no steps in skies, no blots, no dark dots, a red dress stays red
 - `smoke`: the whole app with a fake camera: take photos, convert some, save. Screenshots land in `tests/out/`
 - `robust`: what goes wrong on real phones: lost connection, full storage, a camera that is taken away, half an update
 

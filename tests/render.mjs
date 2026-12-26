@@ -26,6 +26,12 @@ try {
     const face = (u, v) => ((u - 0.5) / 0.16) ** 2 + ((v - 0.34) / 0.17) ** 2 < 1;
     window.person = (u, v) => (face(u, v) ? 3 : ((u - 0.5) / 0.21) ** 2 + ((v - 0.29) / 0.20) ** 2 < 1 ? 1 : v > 0.52 && Math.abs(u - 0.5) < 0.3 ? 4 : 0);
     window.lum = (d, i) => (d[i * 4] * 0.25 + d[i * 4 + 1] * 0.65 + d[i * 4 + 2] * 0.10);
+    window.colour = (d, i) => {      // OKLab: how much colour, and its hue in degrees
+      const [r, g, b] = [0, 1, 2].map((j) => { const v = d[i * 4 + j] / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+      const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b), m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b), s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+      const x = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s, y = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+      return { much: Math.hypot(x, y), hue: Math.atan2(y, x) * 180 / Math.PI };
+    };
   });
 
   // Strength 0 is the photo itself.
@@ -76,6 +82,30 @@ try {
   });
   assert.ok(steps.most < 1.6, `the sky should move by ${steps.mean.toFixed(2)} at a time, but moves by ${steps.most.toFixed(2)} at once`);
 
+  // Strong colours, more than the screen can show once they get light: where blue
+  // light on a wall or a blue dress gets brighter, no line in it gets darker.
+  const edges = await page.evaluate(async () => {
+    const res = [];
+    for (const [name, c] of [['blue', [0, 0, 1]], ['purple', [0.5, 0, 1]], ['orange', [1, 0.4, 0]]]) for (const [on, part, from, to] of [['wall', 0, 4, 44], ['clothes', 4, 110, 190]]) for (const look of ['g7x', 'night']) {
+      const r = await shoot((u, v) => { const k = person(u, v); return k === part ? c.map((x) => 230 * x * (part ? 2 * v - 1 : v)) : k === 3 ? [200, 150, 125] : [60, 60, 70]; }, person, look, {}, { h: 600 });
+      const line = []; for (let y = part ? 330 : 10; y < 590; y++) { const s = [0, 0, 0]; for (let x = from; x < to; x++) for (let j = 0; j < 3; j++) s[j] += r.after[(y * r.w + x) * 4 + j] / (to - from); line.push(s); }
+      res.push({ what: `${name} ${on}, ${look}`, fall: Math.max(...line.slice(3).map((s, i) => Math.max(...s.map((v, j) => line[i][j] - v)))) });
+    }
+    return res;
+  });
+  for (const o of edges) assert.ok(o.fall < 2.5, `${o.what}: a line that should be brighter is darker by ${o.fall.toFixed(1)}`);
+
+  // More light on a red dress or an orange helmet does not make it pale or pink.
+  const dress = await page.evaluate(async () => {
+    const res = [];
+    for (const [name, c] of [['red', [214, 40, 40]], ['orange', [236, 84, 26]], ['pink', [226, 60, 110]]]) for (const look of ['g7x', 'sunset', 'clean']) {
+      const r = await shoot((u, v) => { const k = person(u, v); return k === 4 ? c : k === 3 ? [96, 66, 54] : [70, 66, 62]; }, person, look), i = 320 * r.w + 150, a = colour(r.before, i), b = colour(r.after, i);
+      res.push({ what: `${name}, ${look}`, turned: Math.abs(b.hue - a.hue), left: b.much / a.much });
+    }
+    return res;
+  });
+  for (const o of dress) assert.ok(o.turned < 8 && o.left > 0.85, `${o.what} clothes: ${o.turned.toFixed(0)} degrees off, ${(100 * o.left).toFixed(0)}% of the colour left`);
+
   // A burnt-out sky stays white right up to the person: no dark dots in it.
   const dots = await page.evaluate(async () => {
     const r = await shoot((u, v) => { const c = person(u, v); return c === 3 ? [190, 140, 115] : c === 1 ? [40, 30, 28] : c ? [60, 60, 80] : [255, 255, 255]; }, person, 'night', {}, { w: 600, h: 800 });
@@ -97,14 +127,10 @@ try {
 
   // Leaves stay green in every look, also where they are half yellow.
   const leaves = await page.evaluate(async () => {
-    const res = [], hue = (d, i) => {
-      const [r, g, b] = [0, 1, 2].map((j) => { const v = d[i * 4 + j] / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
-      const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b), m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b), s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
-      return Math.atan2(0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s, 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s) * 180 / Math.PI;
-    };
+    const res = [];
     for (const look of ['g7x', 'night', 'sunset', 'day', 'soft', 'clean']) for (const [leaf, place] of [[[118, 122, 46], 'golden'], [[118, 122, 46], 'day'], [[96, 124, 58], 'golden']]) {
       const r = await shoot((u, v) => { const c = person(u, v); return c === 3 ? [200, 150, 125] : c ? [60, 60, 80] : leaf; }, person, look, {}, { place: { indoors: 0, night: 0, golden: 0, day: 0, [place]: 1 } });
-      const i = 200 * r.w + 12; res.push({ look, place, leaf: leaf.join(' '), from: hue(r.before, i), to: hue(r.after, i) });
+      const i = 200 * r.w + 12; res.push({ look, place, leaf: leaf.join(' '), from: colour(r.before, i).hue, to: colour(r.after, i).hue });
     }
     return res;
   });
@@ -124,6 +150,6 @@ try {
   assert.ok(noise.clean < 0.006 && noise.noisy > 0.010 && noise.noisy < 0.022, `noise in a picture of leaves: ${noise.clean.toFixed(4)}, with noise of 0.015 added: ${noise.noisy.toFixed(4)}`);
 
   assert.deepEqual(errors, [], 'no console errors');
-  console.log(`render test passed (strength 0: ${still.toFixed(2)}, blots: ${blots.toFixed(1)}, steps: ${steps.most.toFixed(2)} / ${steps.mean.toFixed(2)}, dots: ${(100 * dots).toFixed(2)}%, street: ${street.map((o) => o.now.toFixed(0)).join(' ')}, leaves: ${Math.max(...leaves.map((o) => o.from - o.to)).toFixed(1)} degrees, noise: ${noise.clean.toFixed(4)} / ${noise.noisy.toFixed(4)})`);
+  console.log(`render test passed (strength 0: ${still.toFixed(2)}, blots: ${blots.toFixed(1)}, steps: ${steps.most.toFixed(2)} / ${steps.mean.toFixed(2)}, strong colours: ${Math.max(...edges.map((o) => o.fall)).toFixed(1)}, clothes: ${Math.max(...dress.map((o) => o.turned)).toFixed(0)} degrees, ${(100 * Math.min(...dress.map((o) => o.left))).toFixed(0)}%, dots: ${(100 * dots).toFixed(2)}%, street: ${street.map((o) => o.now.toFixed(0)).join(' ')}, leaves: ${Math.max(...leaves.map((o) => o.from - o.to)).toFixed(1)} degrees, noise: ${noise.clean.toFixed(4)} / ${noise.noisy.toFixed(4)})`);
 } catch (e) { failed = true; console.error(e); } finally { await app.close(); }
 process.exit(failed ? 1 : 0);

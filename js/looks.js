@@ -2,7 +2,7 @@
 // and the measurements behind the numbers, is in docs/RESEARCH.md.
 
 export const BASE = {
-  strength: 0.8,   // scales the whole edit; most people keep such filters at 60 to 80%
+  strength: 0.8,   // scales the whole edit; most people keep such filters at 47 to 80%
   flash: 1,        // light on the subject (1 = up to a normal flash exposure)
   flat: 1,         // how far the light on the person is brought to a normal amount of shape
   round: 0.5,      // frontal light: brightest facing the camera, falling off at the edges

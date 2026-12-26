@@ -301,7 +301,8 @@ export class CameraView {
   }
 
   // The sharpest still the browser will give us: a real photo where
-  // ImageCapture exists (Android), otherwise the current video frame.
+  // ImageCapture exists (Android, iOS 18.4 and later), otherwise the current
+  // video frame.
   async grabStill() {
     const v = this.video, track = this.track;
     if ('ImageCapture' in window && track && !this.noStill) {

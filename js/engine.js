@@ -233,7 +233,7 @@ export class Engine {
     const face = S.size * Math.max(S.w, S.h) / Math.max(crop.w * S.w, crop.h * S.h);   // fraction of the output's long edge
     const common = {
       uCrop: [crop.x, crop.y, crop.w, crop.h], uMirror: view.mirror ? 1 : 0, uHasPerson: S.hasPerson ? 1 : 0,
-      uGuideLod: Math.max(0, Math.log2(this.srcLong / 1400)), uPx: [1 / w, 1 / h],
+      uGuideLod: Math.max(0, Math.log2(this.srcLong / 1400)) + Math.min(1.5, Math.max(0, Math.log2(this.noise[0] / 0.0035))), uPx: [1 / w, 1 / h],      // in a grainy photo outlines must not follow the grain
     };
     const pass = (p, target, tw, th, values) => {
       this.use(p, target, tw, th);

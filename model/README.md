@@ -15,9 +15,9 @@ digi lights the person and the background separately, and lights a face accordin
 | `src/build.sh` | compiles `src/nn.c` |
 | `src/test/` | compares `people.bin` with the original |
 
-**When a `.bin` file changes, put its new size into `FILES` in `../js/segment.js`.** That is how the app tells a complete, current file from a damaged or old one.
+**When a `.bin` file changes, put its new size into `FILES` in `../js/segment.js`.** The app recognises a damaged or old file only by its size. If the new file has the same size as the old one, change the name of the cache as well: `CACHE` in `../js/segment.js` and `MODEL` in `../sw.js`, the same name in both.
 
-None of these networks recognises who someone is, and nothing they find is stored. The face points only say where forehead, nose, cheeks and lips are.
+None of these networks recognises who someone is, and nothing they find is stored. The face points say where forehead, nose, cheeks, eyes, brows and lips are. From these places digi also estimates how deep the skin is, so that it does not wash it out.
 
 ## Where they come from
 
@@ -29,9 +29,9 @@ All three are from Google's **MediaPipe**, licensed under the Apache License, Ve
 | BlazeFace, short range ([paper](https://arxiv.org/abs/2006.10204)) | Valentin Bazarevsky, Yury Kartynnik, Artsiom Ablavatski | [blaze_face_short_range.tflite](https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite) |
 | Face Mesh V2 | Geng Yan, Ivan Grishchenko | `face_landmarks_detector.tflite` inside [face_landmarker.task](https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task), which is a zip file |
 
-**What was changed:** consecutive linear layers were merged, which does not change the result, and the weights are stored as 8 and 16 bit integers, which changes it slightly. The file format is our own. The networks were not retrained.
+**What was changed:** in the people network, consecutive linear layers were merged, which does not change the result. In the face networks, the layers that give the results were joined and one unused result was left out. Most weights are stored as 8 and 16 bit integers and the small depthwise layers as 16 bit floats, which changes the results slightly. The file format is our own. The networks were not retrained.
 
-**What was added:** the kind of scene. The segmentation network has to understand a picture before it can find people in it. digi takes the average of one of its inner layers (384 numbers) and weighs them for four answers: indoors, night, golden hour, daylight. Only these weights were trained here, on photos sorted by hand. On photos left out of the training it is right for 91 to 92 of 100. Telling a room from the open air works for 95 of 100, golden hour from everything else for 94 to 95.
+**What was added:** the kind of scene. The segmentation network has to understand a picture before it can find people in it. digi takes one of its inner layers and averages it over the whole picture, which gives 384 numbers. From these it calculates four scores: indoors, night, golden hour, daylight. Only these weights were trained here, on photos sorted by hand. On photos left out of the training it is right for 91 to 92 of 100. Telling a room from the open air works for 95 of 100, golden hour from everything else for 94 to 95.
 
 What the model cards say about limits applies here too. Masks are not pixel perfect, and they get worse in poor light, with strong backlight, noise, motion and things in front of the person. The segmentation finds people with the darkest skin somewhat less exactly than others (mean overlap 68% against 77% for everyone). Faces that are turned away, covered or very small may not be found; digi then lights the person without knowing the shape of the face.
 
@@ -42,7 +42,7 @@ The current version of its web package (`@mediapipe/tasks-vision` 1.5.0) contain
 ## Accuracy
 
 - **People.** Compared with the original on 232 photos, the person mask overlaps by 99.5% on average and 90.6% in the worst photo. No photo showed a visible change, meaning a connected area of at least 0.1% of the frame that is more than one or two pixels wide. The worst photos are ones where the original is undecided as well. 29 of the 232 photos were also used to choose which layers get 16 bits.
-- **Face points.** Compared with the original on 99 faces, the points are off by 1 pixel on average for half of the faces and by less than 3 for 90% of them, at worst by 6.6, on a face 256 pixels wide.
+- **Face points.** Compared with the original on 99 faces. For each face we took the average distance of its points from the original's, in pixels of the 256 x 256 picture the network sees. It is at most 1 for half of the faces, less than 3 for 90% of them, and 6.6 for the worst one.
 
 ## Speed
 
@@ -51,7 +51,7 @@ On a shared 4-core server (2.3 GHz), one thread, in Node:
 | network | time per run | multiplications | memory |
 |---|---|---|---|
 | people | 0.11 s | 3,655 million | 6.7 MB |
-| face points | 7 ms per face | 113 million | 2.7 MB |
+| face points | 7 ms, run twice per face | 113 million | 2.7 MB |
 | face finder | 2 to 5 ms | 31 million | 0.8 MB |
 
 A photo takes several runs, since small people and faces get a second look. The engine needs WebAssembly SIMD, and digi runs it in a module worker: Chrome 91, Firefox 114, Safari 16.4 or newer. Not measured on phones.
@@ -69,7 +69,7 @@ python -I src/convert.py face_landmarks_detector.tflite face.bin \
 python -I src/convert.py blaze_face_short_range.tflite find.bin --weights int16
 ```
 
-`--precise` names the operations whose weights get 16 bits instead of 8. `convert.py --list` prints the operations of a network with their numbers. The comments at the top of `nn.c` explain how the engine works.
+`--precise` names the operations whose weights get 16 bits instead of 8. `convert.py --list` prints the operations of a network with their numbers. To choose operations of `people.bin`, print the list without `--head`: the head adds three operations in the middle, and all later numbers move by three. The comments at the top of `nn.c` explain how the engine works.
 
 To check a change to `people.bin`:
 
@@ -85,6 +85,6 @@ node compare.mjs ../../nn.wasm ../../people.bin data reference.f32
 
 Little endian, everything 4 bytes wide unless noted.
 
-1. Header, 64 bytes: magic number `DNN1` (0x314E4E44), size of parts 1 and 2 in bytes, number of operations, input width and height, output width, height and channels, arena size in bytes, place of the input picture in the arena; two floats `scale` and `bias` (network input = pixel * scale + bias); place and size of a second, small result (the kind of scene), or 0; two unused.
-2. One record of 80 bytes per operation, in the order of `struct Op` in `nn.c`: kind, two inputs (numbers of earlier operations or -1), whether to compute all rows at once, rows per step, activation function, place in the arena, height, width, channels, rows that are kept, filter height and width, stride, padding at the top and left, weight format (0 float32, 1 float16, 2 int8, 3 int16), and the places of weights, scales and biases, counted from the end of part 2.
+1. Header, 64 bytes: magic number `DNN1` (0x314E4E44), size of parts 1 and 2 in bytes, number of operations, input width and height, output width, height and channels, size in bytes of the working memory for intermediate results (the "arena"), place of the input picture in it; two floats `scale` and `bias` (network input = pixel * scale + bias); place and size of a second, small result (the kind of scene), or 0; two unused.
+2. One record of 80 bytes per operation, in the order of `struct Op` in `nn.c`: kind, two inputs (numbers of earlier operations or -1), whether to compute all rows at once (1) or only when a later operation asks for them (0), rows per step, activation function (0 none, 1 relu, 2 hard swish, 3 sigmoid, 4 softmax), place of the result in the working memory, its height, width and channels, how many of its rows are kept, filter height and width, stride, padding at the top and left, weight format (0 float32, 1 float16, 2 int8, 3 int16), and the places of weights, scales and biases, counted from the end of part 2.
 3. The constants, each aligned to 4 bytes. Convolution weights are ordered [output channel][row][column][input channel], depthwise ones [row][column][channel]. Scales and biases are float32.
