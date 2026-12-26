@@ -280,7 +280,7 @@ export class Engine {
     this.set(T.grade, {
       uNoise: this.noise.map((x) => x * 0.5), uScale: scale, uDetailLod: Math.log2(Math.max(1, 14 * scale)), uSeed: P.seed || 0, uStrength: view.original ? -1 : P.strength,
       uSharp: V.sharp * 2, uClarity: V.clarity, uGlow: V.glow, uContrast: V.contrast, uVeil: V.veil, uWhite: [V.white, V.whiteS],
-      uCastDir: V.castDir, uSkinHue: V.skinHue, uSkinH: V.skinH, uSkinSat: V.skinSat, uSkinC: V.skinC, uSat: V.sat, uVib: V.vib, uDeep: V.deep, uDusk: V.dusk, uMellow: V.mellow, uKeepSky: V.keepSky, uWarm: V.warm, uGrain: V.grain,
+      uCastDir: V.castDir, uSkinHue: V.skinHue, uSkinH: V.skinH, uSkinSat: V.skinSat, uSkinC: V.skinC, uPeak: V.peak, uSat: V.sat, uVib: V.vib, uDeep: V.deep, uDusk: V.dusk, uMellow: V.mellow, uKeepSky: V.keepSky, uWarm: V.warm, uGrain: V.grain,
     });
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     return !gl.isContextLost();

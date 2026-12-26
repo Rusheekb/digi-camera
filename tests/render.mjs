@@ -161,6 +161,23 @@ try {
   });
   assert.ok(nose.turned < 5 && nose.left > 0.85, `a red nose: ${nose.turned.toFixed(0)} degrees off, ${(100 * nose.left).toFixed(0)}% of the colour left`);
 
+  // Shine is white light, so the brightest places on a face are pale. But only
+  // those: on a face lit from the side, colour that is weaker between the shade and
+  // the bright side than on either of them would be a grey smear.
+  const shine = await page.evaluate(async () => {
+    const soft = (x) => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
+    const across = async (light) => {      // how rich the colour is from left to right, and how bright
+      const r = await shoot((u, v) => { const k = person(u, v); return k === 3 ? [212, 156, 128].map((c) => c * light(u)) : k === 4 ? [60, 60, 70] : [40, 36, 34]; }, person, 'g7x', {},
+        { known: true, change: (scene) => { for (let i = 3; i < scene.face.length; i += 4) scene.face[i] = 255; } });
+      return Array.from({ length: 80 }, (_, i) => { const c = colour(r.after, 136 * r.w + 110 + i); return { light: c.light, rich: c.much / c.light }; });
+    };
+    const side = (await across((u) => 0.35 + 0.65 * soft((u - 0.42) / 0.12))).filter((c) => c.light > 0.5), spot = await across((u) => 0.8 + 0.2 * soft(1 - Math.abs(u - 0.5) / 0.05));
+    let low = 9, dip = 0; for (const c of side) { low = Math.min(low, c.rich); dip = Math.max(dip, 1 - low / c.rich); }
+    return { dip, pale: spot[40].rich / spot[8].rich };
+  });
+  assert.ok(shine.dip < 0.06, `between the shade and the bright side of a face the colour is ${(100 * shine.dip).toFixed(0)}% weaker than further on`);
+  assert.ok(shine.pale > 0.4 && shine.pale < 0.9, `a bright spot on a face has ${(100 * shine.pale).toFixed(0)}% of the colour next to it`);
+
   // Nor is a flag or a mark painted on a face: with more light it gets brighter, not pink.
   const paint = await page.evaluate(async () => {
     const res = [];
@@ -216,6 +233,6 @@ try {
   assert.ok(noise.clean < 0.006 && noise.noisy > 0.010 && noise.noisy < 0.022, `noise in a picture of leaves: ${noise.clean.toFixed(4)}, with noise of 0.015 added: ${noise.noisy.toFixed(4)}`);
 
   assert.deepEqual(errors, [], 'no console errors');
-  console.log(`render test passed (strength 0: ${still.toFixed(2)}, blots: ${blots.toFixed(1)}, steps: ${steps.most.toFixed(2)} / ${steps.mean.toFixed(2)}, haze: ${haze.toFixed(1)}, paint: ${paint.map((o) => `${o.turned.toFixed(0)} degrees ${(100 * o.left).toFixed(0)}%`).join(', ')}, nose: ${nose.turned.toFixed(0)} degrees, ${(100 * nose.left).toFixed(0)}%, cloth: ${Math.max(...cloth.map((o) => o.step)).toFixed(1)} / ${Math.max(...cloth.map((o) => o.back)).toFixed(1)}, stripes: ${(100 * Math.min(...stripes.map((o) => o.left))).toFixed(0)}%, strong colours: ${Math.max(...edges.map((o) => o.fall)).toFixed(1)}, clothes: ${Math.max(...dress.map((o) => o.turned)).toFixed(0)} degrees, ${(100 * Math.min(...dress.map((o) => o.left))).toFixed(0)}%, dots: ${(100 * dots).toFixed(2)}%, street: ${street.map((o) => o.now.toFixed(0)).join(' ')}, leaves: ${Math.max(...leaves.map((o) => o.from - o.to)).toFixed(1)} degrees, noise: ${noise.clean.toFixed(4)} / ${noise.noisy.toFixed(4)})`);
+  console.log(`render test passed (shine: ${(100 * shine.dip).toFixed(0)}% ${(100 * shine.pale).toFixed(0)}%, strength 0: ${still.toFixed(2)}, blots: ${blots.toFixed(1)}, steps: ${steps.most.toFixed(2)} / ${steps.mean.toFixed(2)}, haze: ${haze.toFixed(1)}, paint: ${paint.map((o) => `${o.turned.toFixed(0)} degrees ${(100 * o.left).toFixed(0)}%`).join(', ')}, nose: ${nose.turned.toFixed(0)} degrees, ${(100 * nose.left).toFixed(0)}%, cloth: ${Math.max(...cloth.map((o) => o.step)).toFixed(1)} / ${Math.max(...cloth.map((o) => o.back)).toFixed(1)}, stripes: ${(100 * Math.min(...stripes.map((o) => o.left))).toFixed(0)}%, strong colours: ${Math.max(...edges.map((o) => o.fall)).toFixed(1)}, clothes: ${Math.max(...dress.map((o) => o.turned)).toFixed(0)} degrees, ${(100 * Math.min(...dress.map((o) => o.left))).toFixed(0)}%, dots: ${(100 * dots).toFixed(2)}%, street: ${street.map((o) => o.now.toFixed(0)).join(' ')}, leaves: ${Math.max(...leaves.map((o) => o.from - o.to)).toFixed(1)} degrees, noise: ${noise.clean.toFixed(4)} / ${noise.noisy.toFixed(4)})`);
 } catch (e) { failed = true; console.error(e); } finally { await app.close(); }
 process.exit(failed ? 1 : 0);

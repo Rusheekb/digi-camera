@@ -275,7 +275,13 @@ test('a worker that does not load is tried again', async () => {
 test('a worker that hangs while it loads holds up neither the viewfinder nor a photo', async () => {
   let n = 0;
   const { page, ctx } = await app.open({ before: (page, ctx) => ctx.route('**/js/worker.js', (route) => (n++ ? route.continue() : null)) });
-  await camera(page); await page.click('#camShutter'); await shots(page, 1);
+  await camera(page);
+  const read = await page.evaluate(async () => {      // the editor empties old previews to save memory, also while this waits
+    const c = Object.assign(document.createElement('canvas'), { width: 600, height: 400 }), wait = window.digi.reader.read(c, 600, 400).then((s) => s.w > 0, (e) => e.message);
+    c.width = c.height = 0; return wait;
+  });
+  assert.equal(read, true, 'a picture that is emptied while the worker hangs is still read');
+  await page.click('#camShutter'); await shots(page, 1);
   assert.ok(await brightness(page) > 5, 'the photo is not black');
   await page.waitForFunction(() => window.digi.reader.state === 'ready', null, { timeout: 40000 });      // given up and started again
   await ctx.close();

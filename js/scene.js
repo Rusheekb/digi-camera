@@ -1057,7 +1057,7 @@ export function plan(scene, look) {
   u.ev = (P.ev + P.evLook) * 1.2 + (hasPerson ? 0 : clamp(logit(cube(0.56)) - logit(cube(allL[3])), -0.5, 0.8) * 0.6 * P.strength);
 
   // Predict the result on a sample of pixels to set black and white points.
-  const { probe } = scene, bins = new Float64Array(256), binsS = new Float64Array(256); let total = 0, totalS = 0;
+  const { probe } = scene, [bins, binsS, binsK] = Array.from({ length: 3 }, () => new Float64Array(256)); let total = 0, totalS = 0, totalK = 0;
   const under = Math.exp(-u.drop), full = Math.exp(u.lift);
   for (let k = 0; k < probe.length; k += PROBE) {
     const y = clamp(cube(probe[k]), 1e-5, 0.9999), m = probe[k + 1];
@@ -1066,10 +1066,11 @@ export function plan(scene, look) {
     const s = mix(back * (back < 0 ? 1 - Math.max(u.hold * probe[k + 10] * ramp(0.68, 0.94, probe[k]), u.airy * Math.max(-probe[k + 4], 0)) : 1), subjectShift(u, probe[k], probe[k + 2], probe[k + 3], probe[k + 5], probe[k + 6], rich, probe[k + 11]), m) + u.ev;
     const bin = clamp(Math.floor(Math.cbrt(expit(logit(y) + s)) * 256), 0, 255);
     bins[bin]++; total++;
-    if (m > 0.7) { binsS[bin]++; totalS++; }
+    if (m > 0.7) { binsS[bin]++; totalS++; if (probe[k + 6] > 0.7) { binsK[bin]++; totalK++; } }
   }
   const at = (q, H, all) => { let a = 0; for (let i = 0; i < 256; i++) { a += H[i]; if (a >= q * all) return (i + 0.5) / 256; } return 1; };
   const lo = at(0.01, bins, total), hi = at(0.995, bins, total), loS = totalS ? at(0.03, binsS, totalS) : lo, least = totalS ? at(0.003, binsS, totalS) : lo, hiS = totalS ? at(0.99, binsS, totalS) : hi;
+  u.peak = Math.max(totalK > 30 ? at(0.95, binsK, totalK) : 0, toneL + 0.05);      // how bright the brightest places on the skin are
   // Haze is light added everywhere: take that much away again (linear light).
   // Night is black, daylight has air in its shadows; hair and dark clothes lose
   // their veil, but what is black already is left alone.

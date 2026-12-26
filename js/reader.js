@@ -99,14 +99,13 @@ export class Reader {
    */
   async read(src, sw, sh, { live = false, aim = null } = {}) {
     if (!this.worker) this.load();
+    const c = toCanvas(src, sw, sh, live ? LIVE_EDGE : EDGE, { reads: true }), { width: w, height: h } = c;      // before any waiting: the editor may empty this preview meanwhile
     if (this.worker && await Promise.race([this.up, sleep(1500).then(() => false)])) {
-      const c = toCanvas(src, sw, sh, live ? LIVE_EDGE : EDGE, { reads: true });
-      const { data } = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height);
-      const { width: w, height: h } = c;
+      const { data } = c.getContext('2d').getImageData(0, 0, w, h);
       try { return await this.call({ type: 'read', rgba: data.buffer, w, h, live, aim }, [data.buffer]); }
       catch (e) { if (this.worker) throw e; }
     }
-    const { analyse } = await import('./scene.js'), c = toCanvas(src, sw, sh, 320, { reads: true });      // no worker, or not yet: here, without people
-    return analyse(c.getContext('2d').getImageData(0, 0, c.width, c.height).data, c.width, c.height, { aim });
+    const { analyse } = await import('./scene.js'), s = toCanvas(c, w, h, 320, { reads: true });      // no worker, or not yet: here, without people
+    return analyse(s.getContext('2d').getImageData(0, 0, s.width, s.height).data, s.width, s.height, { aim });
   }
 }
