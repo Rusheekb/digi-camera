@@ -195,6 +195,21 @@ test('a download that stalls does not hold up the photo', async () => {
   await ctx.close();
 });
 
+test('a download that fails is tried again, and the photo on the screen gets its flash', async () => {
+  let n = 0;
+  const { page, ctx } = await app.open({ path: '#convert', before: (page, ctx) => ctx.route('**/model/people.bin', (route) => (n++ < 3 ? route.abort() : route.continue())) });
+  await page.waitForFunction(() => window.digi.reader.state === 'failed');
+  await page.setInputFiles('#edFile', [await sample(page)]);
+  await page.waitForFunction(() => window.digi.views.convert.item?.scene, null, { timeout: 15000 });
+  assert.equal(await page.evaluate(() => window.digi.views.convert.item.scene.people), false);
+  for (let i = 0; i < 150 && n < 3; i++) await page.waitForTimeout(100);
+  assert.equal(n, 3, 'once at the start, once for the photo, and once by itself');
+  await page.waitForFunction(() => window.digi.reader.state === 'failed');
+  await page.evaluate(() => dispatchEvent(new Event('online')));      // back on the net: no need to wait for the next try
+  await page.waitForFunction(() => window.digi.views.convert.item.scene.people, null, { timeout: 12000 });
+  await ctx.close();
+});
+
 test('a worker that does not load is tried again', async () => {
   let n = 0;
   const { page, ctx } = await app.open({ path: '#convert', before: (page, ctx) => ctx.route('**/js/worker.js', (route) => (n++ < 1 ? route.abort() : route.continue())) });

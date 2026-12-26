@@ -5,6 +5,7 @@ import { sleep, toCanvas } from './util.js';
 const EDGE = 1024;       // enough detail for a second look at small people
 const LIVE_EDGE = 256;
 const TRIES = 3;         // a worker that fails to start this often will not start at all
+const PAUSES = [5000, 15000, 45000, 120000];      // after a failed download, until the next try
 
 export class Reader {
   constructor() {
@@ -16,6 +17,7 @@ export class Reader {
     this.onready = null;
     this.worker = null;
     this.tries = 0;
+    this.missed = 0;         // failed downloads in a row
     this.began = 0;
   }
 
@@ -54,10 +56,11 @@ export class Reader {
     if (!this.worker) { this.state = 'failed'; return Promise.resolve(false); }
     this.loading ||= (async () => {
       this.state = 'loading'; this.began = performance.now(); this.onchange?.();
-      try { await this.call({ type: 'load' }); this.state = 'ready'; } catch (e) { console.warn('people finder:', e.message); this.state = 'failed'; }
+      try { await this.call({ type: 'load' }); this.state = 'ready'; this.missed = 0; } catch (e) { console.warn('people finder:', e.message); this.state = 'failed'; this.missed++; }
       this.loading = null;
       this.onchange?.();
       if (this.state === 'ready') this.onready?.();
+      else if (this.missed <= PAUSES.length) setTimeout(() => this.load(), PAUSES[this.missed - 1]);      // the photo on the screen still wants its flash
       return this.state === 'ready';
     })();
     return this.loading;
@@ -65,7 +68,7 @@ export class Reader {
 
   /** Like load(), but does not wait for ever: the download goes on behind the scenes. */
   soon(ms = 8000) {
-    const again = this.state === 'failed', loaded = this.load(), left = again ? 1000 : this.began + ms - performance.now();
+    const again = this.missed > 0, loaded = this.load(), left = again ? 1000 : this.began + ms - performance.now();
     return Promise.race([loaded, sleep(Math.max(left, 0)).then(() => false)]);
   }
 

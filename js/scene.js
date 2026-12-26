@@ -349,7 +349,7 @@ function estimateCast(L, a, b, weight, skin) {
   for (let y = 8; y < N - 8; y++) for (let x = 14; x < N - 14; x++) {
     const u = (x - half) * S, v = (y - half) * S;
     let e = Math.log(0.03 + near[y * N + x] * peakScale) - (u * u) / (2 * 0.030 ** 2) - (v * v) / (2 * 0.070 ** 2);
-    if (skin) { const [du, dv] = skinError(skin.u - u, skin.v - v, skin.L); e -= skin.trust * (du * du + dv * dv) / (2 * 0.028 ** 2); }
+    if (skin) { const [du, dv] = skinError(skin.u - u, skin.v - v, skin.L); e -= skin.tells * (du * du + dv * dv) / (2 * 0.028 ** 2); }
     E.push(u, v, e); if (e > best) best = e;
   }
   for (let i = 0; i < E.length; i += 3) { const p = Math.exp((E[i + 2] - best) * 1.6); su += p * E[i]; sv += p * E[i + 1]; sw += p; }
@@ -360,7 +360,7 @@ function estimateCast(L, a, b, weight, skin) {
 // flash never reaches it, and when it is blue it is meant to be blue, so it
 // must not count as evidence for a colour cast.
 function findSky(L, a, b, P, w, h) {
-  const n = w * h, seen = new Uint8Array(n), stack = new Int32Array(n), dim = []; let top = 0, u = 0, v = 0, count = 0, ends = 0;
+  const n = w * h, seen = new Uint8Array(n), stack = new Int32Array(n), dim = []; let top = 0, u = 0, v = 0, count = 0;
   const flood = (from, dark) => {
     const add = (i) => { if (!seen[i] && P[i] < 0.3 && L[i] > dark && !(b[i] > 0.05 * L[i] && a[i] < -0.35 * b[i])) { seen[i] = 1; stack[top++] = i; } };      // green is grass or leaves
     for (const i of from) add(i);
@@ -369,7 +369,6 @@ function findSky(L, a, b, P, w, h) {
       for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) {
         if (j < 0 || j >= n || seen[j] || P[j] >= 0.3) continue;
         if (Math.abs(L[i] - L[j]) + Math.abs(a[i] - a[j]) + Math.abs(b[i] - b[j]) < 0.025) { add(j); if (L[j] <= dark) dim.push(j); }
-        if (!seen[j]) ends++;
       }
     }
   };
@@ -532,7 +531,7 @@ export function analyse(rgba, w, h, { seg = null, faces: points = [], place = nu
 
   // Masks at analysis size.
   let P = new Float32Array(n), K = new Float32Array(n), F = new Float32Array(n), H = new Float32Array(n);
-  let hasPerson = false, unsure = null, outline = null, tapped = null, doubt = 0, shapes = [], friends = [];
+  let hasPerson = false, unsure = null, torn = null, outline = null, tapped = null, doubt = 0, shapes = [], friends = [];
   if (seg) {
     const bg = classMap(seg, 0, w, h), body = classMap(seg, 2, w, h), cloth = classMap(seg, 4, w, h); H = classMap(seg, 1, w, h); F = classMap(seg, 3, w, h);
     for (let i = 0; i < n; i++) { P[i] = clamp((0.9 - bg[i]) / 0.87, 0, 1); K[i] = Math.min(1, body[i] + F[i]); }   // the network never says 100% background
@@ -551,7 +550,8 @@ export function analyse(rgba, w, h, { seg = null, faces: points = [], place = nu
       for (let i = 0; i < n; i++) { P[i] *= weight[i]; F[i] *= weight[i]; H[i] *= weight[i]; K[i] *= mix(0.3, 1, weight[i]); }
       // Cloth or background? Then it is about surfaces. Skin or not? Then colour says more.
       const some = blur(bg.map((x) => 1 - x), w, h, 0.02 * long, 2), dress = blur(cloth, w, h, 0.02 * long, 2).map((x, i) => ramp(0.45, 0.75, x / (some[i] + 0.02)));
-      const one = agree(P, L, A, B, w, h); P = P.map((x, i) => mix(x, one[i], dress[i]));
+      const waver = settle(P, w, h).doubt.map((x, i) => x * dress[i]), one = agree(P, L, A, B, w, h); P = P.map((x, i) => mix(x, one[i], dress[i]));
+      torn = blur(waver, w, h, 0.03 * long, 2).map((x) => ramp(0.05, 0.30, x));
       const p = settle(P, w, h), k = settle(K, w, h);
       P = P.map((x, i) => mix(p.mask[i], x, dress[i])); K = k.mask;
       // Inside a face whose points are known, colour has no say: the far cheek may
@@ -606,6 +606,20 @@ export function analyse(rgba, w, h, { seg = null, faces: points = [], place = nu
     break;
   }
 
+  // Face paint. Light that turns a face green or blue does the same to the hair and to
+  // all other skin. Where those look as usual, the colour is on the face: it stays
+  // there, and what skin and light are like is read from the rest of the skin.
+  if (skin) {
+    const [eu, ev] = skinError(skin.u, skin.v, skin.L), e = eu * eu + ev * ev, odd = ramp(0.085, 0.12, Math.sqrt(e)); let seen = 0, all = 0, rest = null;
+    if (odd > 0) for (const [map, weight] of [[H, 2], [K, 1]]) {
+      const on = map.map((x, i) => (x > 0.7 && P[i] > 0.7 && F[i] < 0.1 && L[i] > 0.13 && L[i] < 0.97 ? 1 : 0)), size = weight * sum(on); if (size < 0.002 * weight * n) continue;
+      const [u, v] = [A, B].map((c) => percentiles(c.map((x, i) => x / Math.max(L[i], 0.05)), on, [0.5], -0.3, 0.5)[0]), [du, dv] = map === H ? [u - 0.02, v - 0.035] : skinError(u, v, skin.L), same = clamp((du * eu + dv * ev) / e, 0, 1);
+      seen += size * same; all += size; if (map === K && same < 0.3) rest = { u, v };
+    }
+    skin.paint = all ? odd * (1 - ramp(0.25, 0.50, seen / all)) : 0; skin.tells = skin.trust * (rest ? 1 : 1 - skin.paint);
+    if (rest) { skin.u = mix(skin.u, rest.u, skin.paint); skin.v = mix(skin.v, rest.v, skin.paint); } else skin.sure *= 1 - skin.paint;
+  }
+
   // Beards, brows and lashes belong to the skin of a face for the network, and so do
   // teeth. As skin they would be smoothed and turn brown or pink: call them hair and cloth.
   if (skin) for (const s of shapes) {
@@ -656,6 +670,13 @@ export function analyse(rgba, w, h, { seg = null, faces: points = [], place = nu
   if (unsure && seg) {
     const loose = looseBorders(P, unsure, L, A, B, w, h);
     if (loose) { const wide = [P, K, H].map((m) => blur(m, w, h, 0.05 * long, 2)); for (let i = 0; i < n; i++) if (loose[i] > 0) { const k = loose[i] * (1 - F[i]); P[i] = mix(P[i], wide[0][i], k); K[i] = mix(K[i], wide[1][i], k); H[i] = mix(H[i], wide[2][i], k); unsure[i] = Math.max(unsure[i], k); } }
+  }
+  // The same for clothes it flickers on, like the coat of someone out of focus at the
+  // front: a guess, so its border stays as wide as it is and is not made sharp again.
+  if (torn && torn.some((x) => x > 0.1)) {
+    const loose = looseBorders(P, torn, L, A, B, w, h), wide = loose && blur(P, w, h, 0.05 * long, 2);
+    if (loose) for (let i = 0; i < n; i++) if (loose[i] > 0) { const k = loose[i] * (1 - F[i]); P[i] = mix(P[i], wide[i], k); unsure[i] = Math.max(unsure[i], k); }
+    const edge = blur(P.map((x) => 4 * x * (1 - x)), w, h, 0.012 * long, 2); for (let i = 0; i < n; i++) unsure[i] = Math.max(unsure[i], torn[i] * ramp(0.40, 0.65, edge[i]));
   }
   // Black on black: what belongs to whom is guesswork, and holes in a black sleeve
   // would show as blots once its haze is gone. Dark places share one opinion.
@@ -714,7 +735,7 @@ export function analyse(rgba, w, h, { seg = null, faces: points = [], place = nu
   if (castS !== cast) { castS.u *= colour; castS.v *= colour; }
   // Orange skin and yellowish whites say that it is the light, not the paint: then
   // the walls were lit by it as well, however vivid they are.
-  const own = skin ? Math.hypot(skin.u, skin.v) : 0, bulb = own ? ramp(0.175, 0.21, own) * ramp(0.72, 0.84, Math.atan2(skin.v, skin.u)) * ramp(0.025, 0.06, castS.v) * (place ? place.indoors : 0) * skin.trust : 0;
+  const own = skin ? Math.hypot(skin.u, skin.v) : 0, bulb = own ? ramp(0.175, 0.21, own) * ramp(0.72, 0.84, Math.atan2(skin.v, skin.u)) * ramp(0.025, 0.06, castS.v) * (place ? place.indoors : 0) * skin.tells : 0;
   if (castS !== cast) cast.v += Math.max(0.65 * castS.v - cast.v, 0) * bulb;
   const muted = Math.max(1 - ramp(0.06, 0.16, vivid / seen), bulb), lamplit = ramp(0.12, 0.45, orange / seen) * (1 - open) * muted;
   const lamps = findLamps(L, r, P, w, h, sky && open > 0.5 ? percentiles(L, sky.mask, [0.8])[0] : 0);
@@ -818,7 +839,7 @@ export function analyse(rgba, w, h, { seg = null, faces: points = [], place = nu
     const [us, vs, ks] = [U, V, k].map((m) => shrink(blur(m, w, h, rad), w, h, sw, sh));
     for (let i = 0; i < ks.length; i++) {
       if (ks[i] < 0.01) continue;
-      const du = us[i] / ks[i] - skin.u, dv = vs[i] / ks[i] - skin.v, along = du * ex + dv * ey, across = dv * ex - du * ey, sure = skin.trust * ks[i] / (ks[i] + 0.12) * 1.12;
+      const du = us[i] / ks[i] - skin.u, dv = vs[i] / ks[i] - skin.v, along = du * ex + dv * ey, across = dv * ex - du * ey, sure = skin.trust * (1 - skin.paint) * ks[i] / (ks[i] + 0.12) * 1.12;
       const less = Math.min(along + 0.024 + 0.05 * ramp(0.1, 0.8, light[i * 4]), 0), off = Math.sign(across) * Math.max(Math.abs(across) - 0.02, 0);
       tint[i * 4] = clamp(Math.round(128 + 400 * sure * (less * ex - off * ey)), 0, 255); tint[i * 4 + 1] = clamp(Math.round(128 + 400 * sure * (less * ey + off * ex)), 0, 255);
     }
@@ -945,7 +966,7 @@ export function plan(scene, look) {
   // person comes from it, the less of the colour of the room is left on them.
   // Behind them the correction is softer, and lamps and sunsets stay warm.
   let su = castS.u, sv = castS.v;
-  if (skin) { const [du, dv] = skinError(skin.u - su, skin.v - sv, skin.L), k = 0.6 * scene.colour * skin.trust; su += du * k; sv += dv * k; }
+  if (skin) { const [du, dv] = skinError(skin.u - su, skin.v - sv, skin.L), k = 0.6 * scene.colour * skin.tells; su += du * k; sv += dv * k; }
   // Under an open sky a strong blue cast is mostly things that are blue: jeans, the sea.
   if (sv < 0) sv = mix(sv, 0.04 * (Math.exp(sv / 0.04) - 1), scene.open);
   const keep = mix(cast.v > 0 ? P.keepWarm * (1 - 0.6 * ramp(0.02, 0.06, cast.v)) * (1 - 0.5 * scene.lamplit) : P.keepCool, 0.7, scene.golden), expect = skin ? Math.max(faceLift(skin.L, skin), 0) * P.flash / USUAL : 0;

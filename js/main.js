@@ -53,6 +53,7 @@ if (app.engine) {
   app.show(location.hash === '#convert' ? 'convert' : location.hash === '#roll' ? 'roll' : 'camera');
   window.digi = app;
   app.reader.load();   // ready before the first photo, in the background
+  addEventListener('online', () => app.reader.load());
 
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
     navigator.serviceWorker.register('sw.js').catch(() => {});

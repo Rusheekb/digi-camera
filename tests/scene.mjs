@@ -10,14 +10,14 @@ const rnd = () => (state = (state * 16807) % 2147483647) / 2147483647;
 const W = 96, H = 128;
 
 // A person (face, hair, body, clothes) in front of a background, or parts of that.
-function photo({ skin = [190, 140, 115], cloth = [240, 240, 240], hair = [30, 25, 25], back = [90, 100, 110], noise = 6, black = 0, people = 1, sure = 1 } = {}) {
+function photo({ skin = [190, 140, 115], cloth = [240, 240, 240], hair = [30, 25, 25], back = [90, 100, 110], noise = 6, black = 0, people = 1, sure = 1, paint = skin } = {}) {
   const px = new Uint8ClampedArray(W * H * 4), data = new Uint8Array(W * H * CLASSES);
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     const i = y * W + x; let c = back, k = 0;
     for (let p = 0; p < people; p++) {
       const cx = W * (p + 1) / (people + 1), r = W / (people + 1) / 3.2, dx = (x - cx) / r, dy = (y - H * 0.32) / (r * 1.3);
       if (dx * dx + (dy + 0.35) ** 2 < 1.7 && dy < -0.2) { c = hair; k = 1; }
-      if (dx * dx + dy * dy < 1) { c = skin; k = 3; }
+      if (dx * dx + dy * dy < 1) { c = paint; k = 3; }
       if (dy >= 1 && Math.abs(dx) < 1.6) { c = dy < 1.5 ? skin : cloth; k = dy < 1.5 ? 2 : 4; }
     }
     for (let j = 0; j < 3; j++) px[i * 4 + j] = c[j] + (rnd() - 0.5) * noise;
@@ -30,8 +30,8 @@ function photo({ skin = [190, 140, 115], cloth = [240, 240, 240], hair = [30, 25
 
 const PLACES = { indoors: { indoors: 1, night: 0, golden: 0, day: 0 }, night: { indoors: 0, night: 1, golden: 0, day: 0 }, golden: { indoors: 0, night: 0, golden: 1, day: 0 }, day: { indoors: 0, night: 0, golden: 0, day: 1 } };
 
-function check(name, [px, w, h, seg], { aim = null, place = null } = {}) {
-  const scene = analyse(px, w, h, { seg, aim, place });
+function check(name, [px, w, h, seg], { aim = null, place = null, faces = [] } = {}) {
+  const scene = analyse(px, w, h, { seg, aim, place, faces });
   for (const key of ['light', 'marks', 'tint', 'probe', 'person', 'skinMap']) {
     for (const v of scene[key] || []) assert.ok(Number.isFinite(v), `${name}: ${key} holds ${v}`);
   }
@@ -93,6 +93,14 @@ assert.ok(drop('night', 'night') > drop('night') + 0.5, 'the Night look should b
 const wall = (back) => check('coloured wall', photo({ back }), { place: PLACES.indoors }).cast.v;
 assert.ok(wall([120, 132, 158]) < -0.02 && Math.abs(wall([135, 135, 135])) < 0.01 && wall([160, 142, 112]) > 0.01, `the light on a blue, grey and yellow wall: ${[[120, 132, 158], [135, 135, 135], [160, 142, 112]].map((c) => wall(c).toFixed(3))}`);
 
+// A face painted green is no reason to turn hair and clothes pink. In green light, where
+// everything is green, the light is what gets corrected.
+const OVAL = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109];
+const points = Float32Array.from({ length: 478 * 3 }, (_, i) => { const j = OVAL.indexOf(Math.floor(i / 3)), at = j < 0 ? i : j * Math.PI / 18, r = j < 0 ? 0.1 : 1, size = W / 2 / 3.2; return [0.5 + r * size * Math.sin(at) / W, 0.32 - r * 1.3 * size * Math.cos(at) / H, 0][i % 3]; });
+const seen = { skin: [200, 150, 125], cloth: [225, 225, 225], hair: [70, 48, 38] }, green = ([r, g, b]) => [0.55 * r, g, 0.45 * b], light = (more) => { const { castS } = check('face paint', photo(more), { place: PLACES.indoors, faces: [{ P: points, score: 9 }] }); return Math.hypot(castS.u, castS.v); };
+const [painted, bathed] = [light({ ...seen, paint: [70, 165, 75] }), light(Object.fromEntries([...Object.entries(seen), ['back', [90, 100, 110]]].map(([k, c]) => [k, green(c)])))];
+assert.ok(painted < 0.02 && bathed > 0.06, `the light on a painted face ${painted.toFixed(3)}, in green light ${bathed.toFixed(3)}`);
+
 // A sky that only gets darker towards the corners is sky up to the corners, also
 // when trees stand in it. Where it stopped, the photo would get an outline.
 const [corners, , , view] = photo({ noise: 0 });
@@ -100,8 +108,27 @@ for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
   const i = y * W + x, dark = Math.min(Math.max((Math.hypot(x / W - 0.5, y / H - 0.4) - 0.36) / 0.24, 0), 1);
   if (view.data[i * CLASSES]) (y > 0.65 * H ? [150, 140, 122] : y > 0.25 * H && x % 6 < 2 ? [70, 110, 60] : [120, 160, 178].map((c) => c * (1 - 0.9 * dark))).forEach((c, j) => { corners[i * 4 + j] = c; });
 }
-const { light, lightW } = check('dark corners', [corners, W, H, view], { place: PLACES.day }), top = Array.from({ length: lightW }, (_, x) => light[(2 * lightW + x) * 4 + 2]);
+const { light: map, lightW } = check('dark corners', [corners, W, H, view], { place: PLACES.day }), top = Array.from({ length: lightW }, (_, x) => map[(2 * lightW + x) * 4 + 2]);
 assert.ok(Math.max(...top) < -0.5, `the top of the sky, from corner to corner: ${top.filter((_, x) => x % 8 === 0).map((v) => v.toFixed(1))}`);
+
+// The network flickers on the coat of someone out of focus at the front. Where it
+// has to be guessed what is lit, the light runs out slowly instead of tearing.
+const half = (x) => { const e = (x >> 10) & 31, m = x & 1023; return (x & 0x8000 ? -1 : 1) * (e ? 2 ** (e - 15) * (1 + m / 1024) : 2 ** -14 * m / 1024); };
+for (const seed of [1, 2, 3]) {
+  state = seed * 7919; const w = 192, h = 256, px = new Uint8ClampedArray(w * h * 4), data = new Uint8Array(w * h * CLASSES), waves = Array.from({ length: 6 }, () => [rnd() * 0.16 - 0.08, rnd() * 0.16 - 0.08, rnd() * 6.3]);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x, r = w / 7, dx = (x - w * 0.62) / r, dy = (y - h * 0.3) / (r * 1.3); let c = [150, 140, 110], k = 0, sure = 1;
+    if (dx * dx + (dy + 0.35) ** 2 < 1.7 && dy < -0.2) { c = [30, 25, 25]; k = 1; }
+    if (dx * dx + dy * dy < 1) { c = [170, 120, 95]; k = 3; }
+    if (dy >= 1 && Math.abs(dx) < 1.6) { c = dy < 1.5 ? [170, 120, 95] : [190, 60, 40]; k = dy < 1.5 ? 2 : 4; }
+    if (x < w * 0.34 && y > h * 0.12) { const s = 1 + 0.2 * Math.sin(y / 60 + x / 50); c = [86 * s, 92 * s, 78 * s]; k = 4; sure = Math.max(0, Math.min(1, 0.5 + 0.35 * waves.reduce((a, [u, v, p]) => a + Math.sin(u * x + v * y + p), 0))); }
+    for (let j = 0; j < 3; j++) px[i * 4 + j] = c[j] + (rnd() - 0.5) * 4;
+    px[i * 4 + 3] = 255; data[i * CLASSES + k] = 255 * sure; if (k) data[i * CLASSES] = 255 * (1 - sure);
+  }
+  const { person } = check('flickering coat', [px, w, h, { w, h, data, box: { x: 0, y: 0, w: 1, h: 1 } }], { place: PLACES.indoors }), m = Float32Array.from({ length: w * h }, (_, i) => half(person[i * 4 + 3]) + [0, 1, 2].reduce((a, j) => a + half(person[i * 4 + j]) * px[i * 4 + j] / 255, 0));
+  let most = 0; for (let y = Math.round(h * 0.2); y < h - 8; y++) for (let x = 4; x < w * 0.28; x++) { const i = y * w + x; most = Math.max(most, Math.abs(m[i + 4] - m[i - 4]), Math.abs(m[i + 4 * w] - m[i - 4 * w])); }
+  assert.ok(most < 0.6, `light on a coat out of focus: a border of ${most.toFixed(2)} within 8 pixels`);
+}
 
 // A face of one flat colour (a drawing, a mask) gives numbers as well.
 const flat = signsOf(new Uint8Array(256 * 256 * 4).fill(150), Float32Array.from({ length: 478 * 3 }, () => 40 + 176 * rnd()));
