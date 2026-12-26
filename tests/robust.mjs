@@ -1,6 +1,8 @@
 // What happens when things go wrong: impatient taps, a GPU that goes away, full
 // storage, a connection that stalls. No photo may get lost without a word.
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
 import { boot, sample } from './boot.mjs';
 
 const app = await boot();
@@ -219,6 +221,30 @@ test('a file that is still on its way is not downloaded twice', async () => {
   await page.waitForFunction(() => window.digi.reader.state === 'failed');
   await page.waitForFunction(() => window.digi.reader.state === 'ready', null, { timeout: 20000 });
   assert.deepEqual([n, big], [2, 1], 'only the file that failed is asked for again');
+  await ctx.close();
+});
+
+// Sends a file bit by bit, over about the given time. Returns its address.
+const slowly = async (file, ms, bytes = 0) => {
+  const data = bytes ? Buffer.alloc(bytes) : await readFile(new URL(`../${file}`, import.meta.url)), part = Math.ceil(data.length / 10);
+  const server = createServer(async (req, res) => { res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': data.length }); for (let i = 0; i < data.length && !res.destroyed; i += part) { res.write(data.subarray(i, i + part)); await new Promise((r) => setTimeout(r, ms / 10)); } res.end(); });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r)); server.unref();
+  return `http://127.0.0.1:${server.address().port}/`;
+};
+
+test('a photo waits for a second download when data is coming in', async () => {
+  let n = 0; const url = await slowly('model/people.bin', 4000);
+  const { page, ctx } = await app.open({ path: '#convert', before: (page, ctx) => ctx.route('**/model/people.bin', (route) => (n++ ? route.continue({ url }) : route.abort())) });
+  await page.waitForFunction(() => window.digi.reader.state === 'failed');
+  assert.equal(await page.evaluate(() => window.digi.reader.soon()), true, 'the flash is worth some seconds');
+  await ctx.close();
+});
+
+test('a file of the wrong size is not downloaded to find out', async () => {
+  let at = 0; const url = await slowly('', 6000, 5e6);
+  const { page, ctx } = await app.open({ path: '#convert', before: (page, ctx) => ctx.route('**/model/people.bin', (route) => { at ||= Date.now(); route.continue({ url }); }) });
+  await page.waitForFunction(() => window.digi.reader.state === 'failed'); const took = Date.now() - at;
+  assert.ok(took < 4000, `it took ${took} ms to notice`);
   await ctx.close();
 });
 

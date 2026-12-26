@@ -9,7 +9,7 @@ const LIVE_EDGE = 224;   // ... for the viewfinder
 let nets = null, loading = null;
 
 function load() {
-  loading ||= loadNets((part) => postMessage({ progress: part }))
+  loading ||= loadNets((progress, kept) => postMessage({ progress, kept }))
     .then((n) => { nets = n; return true; }, (e) => { loading = null; throw e; });
   return loading;
 }

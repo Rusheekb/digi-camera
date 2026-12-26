@@ -22,11 +22,13 @@ async function fetchBytes(name, size, onProgress) {
   try {
     cache = size ? await caches.open(CACHE) : null;
     const kept = await (await cache?.match(url))?.arrayBuffer();
-    if (kept?.byteLength === size) { onProgress(size); return kept; }
+    if (kept?.byteLength === size) { onProgress(size, true); return kept; }
   } catch { /* no cache in private windows */ }
   for (const how of ['no-cache', 'reload']) {      // ask the server whether the copy in the browser's memory is still right; if that goes wrong, leave it out
     const res = await fetch(url, { signal: line.signal, cache: how });
     if (!res.ok) throw new Error(`${name}: ${res.status}`);
+    const says = res.headers.get('content-encoding') ? 0 : +res.headers.get('content-length');
+    if (size && says && says !== size) { res.body?.cancel().catch(() => {}); continue; }      // no need to download it to find out
     let out;
     if (res.body) {
       const parts = [], reader = res.body.getReader(); let got = 0, at = 0;
@@ -49,8 +51,8 @@ const got = {}, under = {};      // by file: bytes so far, and the download that
 // When one file fails, the next try takes over the downloads of the others.
 export async function loadNets(onProgress) {
   const all = Object.values(FILES).reduce((sum, [, size]) => sum + size, 0);
-  const get = (file, size) => under[file] ||= fetchBytes(file, size, (bytes) => {
-    if (size) { got[file] = bytes; onProgress?.(Math.min(1, Object.values(got).reduce((a, b) => a + b, 0) / all)); }
+  const get = (file, size) => under[file] ||= fetchBytes(file, size, (bytes, kept) => {
+    if (size) { got[file] = bytes; onProgress?.(Math.min(1, Object.values(got).reduce((a, b) => a + b, 0) / all), kept); }
   }).finally(() => { under[file] = null; });
   alive();
   const wasm = get('nn.wasm', 0);      // belongs to nn.js: same version

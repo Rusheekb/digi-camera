@@ -12,6 +12,7 @@ export class Reader {
     this.calls = new Map();
     this.next = 1;
     this.progress = 0;       // download of the people finder, 0..1
+    this.moved = 0;          // when data last came in
     this.state = 'idle';     // idle, loading, ready, failed
     this.onchange = null;
     this.onready = null;
@@ -29,7 +30,7 @@ export class Reader {
     try { worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' }); } catch { return; }
     worker.onmessage = ({ data }) => {
       this.tries = 0;
-      if ('progress' in data) { this.progress = data.progress; this.onchange?.(); return; }
+      if ('progress' in data) { this.progress = data.progress; if (!data.kept) this.moved = performance.now(); this.onchange?.(); return; }
       const call = this.calls.get(data.id);
       this.calls.delete(data.id);
       if (data.error) call?.reject(new Error(data.error)); else call?.resolve(data.scene);
@@ -75,10 +76,11 @@ export class Reader {
   }
 
   /** Like load(), but does not wait for ever: the download goes on behind the scenes. */
-  soon(ms = 8000) {
+  async soon(ms = 8000) {
     this.tries = Math.min(this.tries, TRIES - 1);      // a new photo is worth one more try
-    const again = this.missed > 0, loaded = this.load(), left = again ? 1000 : this.began + ms - performance.now();
-    return Promise.race([loaded, sleep(Math.max(left, 0)).then(() => false)]);
+    const again = this.missed > 0, now = performance.now(), loaded = this.load(), wait = (t) => Promise.race([loaded, sleep(Math.max(t, 0)).then(() => false)]);
+    if (again && !(await wait(1000)) && this.moved < now) return false;      // it has failed before, and nothing comes in
+    return wait(this.began + ms - performance.now());
   }
 
   /** What to tell the user when there is no flash effect. */

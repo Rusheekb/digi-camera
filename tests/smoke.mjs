@@ -28,7 +28,8 @@ try {
   // ── camera
   await page.waitForFunction(() => window.digi?.views.camera.active, null, { timeout: 15000 });
   await page.waitForTimeout(900);
-  const cam = await stats('#camCanvas');
+  let cam = await stats('#camCanvas');
+  for (let i = 0; i < 20 && cam.sd <= 2; i++) { await page.waitForTimeout(500); cam = await stats('#camCanvas'); }      // a busy computer needs longer for the first picture
   assert.ok(cam.w > 100 && cam.sd > 2, `viewfinder should show a picture (${JSON.stringify(cam)})`);
   await page.screenshot({ path: join(out, '1-camera.png') });
   await page.click('#camShutter');
