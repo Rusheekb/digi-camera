@@ -332,6 +332,11 @@ function skinError(u, v, L) {   // vector from the plausible-skin segment to (u,
   return [du * k, dv * k];
 }
 
+function hairError(u, v) {   // distance from the nearest colour that hair has in white light, from black to copper red and gold
+  const hue = clamp(Math.atan2(v, u), 0.44, 1.48), r = clamp(u * Math.cos(hue) + v * Math.sin(hue), 0, 0.26);
+  return Math.hypot(u - r * Math.cos(hue), v - r * Math.sin(hue));
+}
+
 function estimateCast(L, a, b, weight, skin) {
   const N = 61, S = 0.01, half = (N - 1) / 2, hist = new Float32Array(N * N); let total = 0;
   for (let i = 0; i < L.length; i += 2) {
@@ -606,17 +611,24 @@ export function analyse(rgba, w, h, { seg = null, faces: points = [], place = nu
     break;
   }
 
-  // Face paint. Light that turns a face green or blue does the same to the hair and to
-  // all other skin. Where those look as usual, the colour is on the face: it stays
-  // there, and what skin and light are like is read from the rest of the skin.
+  // Face paint. Light that turns a face green or blue does the same to all other skin and
+  // to the hair. So the colour is on the face if other skin looks as usual, or if the hair
+  // has a colour that hair can have, but could not have come from any under such a light.
+  // Then it stays there, and what skin and light are like is read from the rest of the skin.
   if (skin) {
-    const [eu, ev] = skinError(skin.u, skin.v, skin.L), e = eu * eu + ev * ev, odd = ramp(0.085, 0.12, Math.sqrt(e)); let seen = 0, all = 0, rest = null;
-    if (odd > 0) for (const [map, weight] of [[H, 2], [K, 1]]) {
-      const on = map.map((x, i) => (x > 0.7 && P[i] > 0.7 && F[i] < 0.1 && L[i] > 0.13 && L[i] < 0.97 ? 1 : 0)), size = weight * sum(on); if (size < 0.002 * weight * n) continue;
-      const [u, v] = [A, B].map((c) => percentiles(c.map((x, i) => x / Math.max(L[i], 0.05)), on, [0.5], -0.3, 0.5)[0]), [du, dv] = map === H ? [u - 0.02, v - 0.035] : skinError(u, v, skin.L), same = clamp((du * eu + dv * ev) / e, 0, 1);
-      seen += size * same; all += size; if (map === K && same < 0.3) rest = { u, v };
+    const [eu, ev] = skinError(skin.u, skin.v, skin.L), e = Math.hypot(eu, ev), odd = ramp(0.085, 0.12, e); let rest = null, usual = 0, own = 0;
+    if (odd > 0) {
+      const [hands, hair] = [[K, 0.002], [H, 0.003]].map(([map, least]) => {
+        const on = map.map((x, i) => (x > 0.7 && P[i] > 0.7 && F[i] < 0.1 && L[i] > 0.13 && L[i] < 0.97 ? 1 : 0)); if (sum(on) < least * n) return null;
+        const [u, v] = [A, B].map((c) => percentiles(c.map((x, i) => x / Math.max(L[i], 0.05)), on, [0.5], -0.3, 0.5)[0]); return { u, v };
+      });
+      const now = hair ? hairError(hair.u, hair.v) : 1, before = hair ? hairError(hair.u - eu, hair.v - ev) : 1; own = (1 - ramp(0.03, 0.05, now)) * ramp(0.05, 0.09, before);
+      if (hands) {
+        const [du, dv] = skinError(hands.u, hands.v, skin.L), same = clamp((du * eu + dv * ev) / (e * e), 0, 1);
+        usual = (1 - ramp(0.15, 0.35, same)) * (hair ? 1 - ramp(0.02, 0.05, now) * (1 - ramp(0.03, 0.07, before)) : 1); if (same < 0.3) rest = hands;
+      }
     }
-    skin.paint = all ? odd * (1 - ramp(0.25, 0.50, seen / all)) : 0; skin.tells = skin.trust * (rest ? 1 : 1 - skin.paint);
+    skin.paint = odd * Math.max(usual, own); skin.tells = skin.trust * (rest ? 1 : 1 - skin.paint);
     if (rest) { skin.u = mix(skin.u, rest.u, skin.paint); skin.v = mix(skin.v, rest.v, skin.paint); } else skin.sure *= 1 - skin.paint;
   }
 

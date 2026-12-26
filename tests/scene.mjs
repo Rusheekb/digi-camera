@@ -97,9 +97,12 @@ assert.ok(wall([120, 132, 158]) < -0.02 && Math.abs(wall([135, 135, 135])) < 0.0
 // everything is green, the light is what gets corrected.
 const OVAL = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109];
 const points = Float32Array.from({ length: 478 * 3 }, (_, i) => { const j = OVAL.indexOf(Math.floor(i / 3)), at = j < 0 ? i : j * Math.PI / 18, r = j < 0 ? 0.1 : 1, size = W / 2 / 3.2; return [0.5 + r * size * Math.sin(at) / W, 0.32 - r * 1.3 * size * Math.cos(at) / H, 0][i % 3]; });
-const seen = { skin: [200, 150, 125], cloth: [225, 225, 225], hair: [70, 48, 38] }, green = ([r, g, b]) => [0.55 * r, g, 0.45 * b], light = (more) => { const { castS } = check('face paint', photo(more), { place: PLACES.indoors, faces: [{ P: points, score: 9 }] }); return Math.hypot(castS.u, castS.v); };
-const [painted, bathed] = [light({ ...seen, paint: [70, 165, 75] }), light(Object.fromEntries([...Object.entries(seen), ['back', [90, 100, 110]]].map(([k, c]) => [k, green(c)])))];
-assert.ok(painted < 0.02 && bathed > 0.06, `the light on a painted face ${painted.toFixed(3)}, in green light ${bathed.toFixed(3)}`);
+const seen = { skin: [200, 150, 125], cloth: [225, 225, 225], hair: [70, 48, 38], back: [90, 100, 110] }, PAINT = [70, 165, 75];
+const light = (more) => { const { castS } = check('face paint', photo({ ...seen, ...more }), { place: PLACES.indoors, faces: [{ P: points, score: 9 }] }); return Math.hypot(castS.u, castS.v); };
+const lit = (by, more = {}) => light(Object.fromEntries(Object.entries({ ...seen, ...more }).map(([k, c]) => [k, c.map((x, j) => x * by[j])])));
+const inPaint = [light({ paint: PAINT }), light({ paint: PAINT, skin: PAINT })], inGreen = lit([0.55, 1, 0.45]), inBlue = [[30, 25, 25], [125, 58, 34], [200, 150, 70]].map((hair) => lit([0.42, 0.6, 1], { hair }));
+assert.ok(Math.max(...inPaint) < 0.02 && inGreen > 0.06, `the light on a painted face, and on all painted skin: ${inPaint.map((x) => x.toFixed(3))}; in green light: ${inGreen.toFixed(3)}`);
+assert.ok(inBlue[0] > 0.1 && inBlue.every((x) => Math.abs(x - inBlue[0]) < 0.02), `blue light is found whatever colour the hair is, black, red or blond: ${inBlue.map((x) => x.toFixed(3))}`);      // red and golden hair hardly look blue in it
 
 // A sky that only gets darker towards the corners is sky up to the corners, also
 // when trees stand in it. Where it stopped, the photo would get an outline.
