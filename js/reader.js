@@ -89,6 +89,6 @@ export class Reader {
       catch (e) { if (this.worker) throw e; }
     }
     const { analyse } = await import('./scene.js'), c = toCanvas(src, sw, sh, 320, { reads: true });      // no worker: here, without people
-    return analyse(c.getContext('2d').getImageData(0, 0, c.width, c.height).data, c.width, c.height, null, aim);
+    return analyse(c.getContext('2d').getImageData(0, 0, c.width, c.height).data, c.width, c.height, { aim });
   }
 }

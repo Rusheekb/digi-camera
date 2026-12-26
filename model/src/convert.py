@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Turns a MediaPipe selfie segmentation model (.tflite) into the compact .bin file that nn.c runs.
+"""Turns a MediaPipe model (.tflite) into the compact .bin file that nn.c runs: selfie segmentation, face
+detection or face landmarks.
 
-    python -I convert.py model.tflite model.bin [--weights int8|int16|float16|float32] [--precise 3,7,...]
+    python -I convert.py model.tflite model.bin [--weights int8|int16|float16|float32] [--precise 3,7,...] [--head head.npz]
 
 Needs numpy and the `tflite` package (the flatbuffer schema of the .tflite format).
 
@@ -21,7 +22,8 @@ import numpy as np
 import tflite
 from flatbuffers.table import Table
 
-KINDS = ['input', 'conv', 'depthwise', 'add', 'mul', 'scale', 'swap', 'attend', 'average', 'bilinear', 'nearest', 'output']
+KINDS = ['input', 'conv', 'depthwise', 'add', 'mul', 'scale', 'swap', 'attend', 'average', 'bilinear', 'nearest', 'output',
+         'prelu', 'pool', 'flat']
 ACTIVATIONS = ['linear', 'relu', 'hard_swish', 'sigmoid', 'softmax']
 FORMATS = ['float32', 'float16', 'int8', 'int16']
 MAGIC = 0x314E4E44          # 'DNN1'
@@ -114,7 +116,9 @@ def read(path):
         def padding(c, k, i):                                 # SAME: what is missing, the odd pixel at the end
             (h, w), (kh, kw) = shape(i)[1:3], k
             s = c.StrideH()
-            assert s == c.StrideW() and (c.Padding() == 0 or k == (1, 1))
+            assert s == c.StrideW()
+            if c.Padding() == 1:                              # VALID: no padding
+                return (0, 0)
             return tuple(max((-(-m // s) - 1) * s + f - m, 0) // 2 for m, f in ((h, kh), (w, kw)))
 
         if kind == 'DEQUANTIZE':
@@ -128,6 +132,19 @@ def read(path):
             add('depthwise', ins[:1], act=act(c), w=w, b=const[ins[2]], stride=c.StrideH(), size=w.shape[:2], pad=padding(c, w.shape[:2], ins[0]))
         elif kind in ('RELU', 'HARD_SWISH', 'LOGISTIC'):
             add('activation', ins, act={'RELU': 'relu', 'HARD_SWISH': 'hard_swish', 'LOGISTIC': 'sigmoid'}[kind])
+        elif kind == 'PRELU':
+            assert const[ins[1]].shape == (1, 1, shape(out)[-1])
+            add('prelu', ins[:1], w=const[ins[1]].reshape(-1))
+        elif kind == 'MAX_POOL_2D':
+            c = options(tflite.Pool2DOptions)
+            assert (c.FilterHeight(), c.FilterWidth(), c.StrideH(), c.StrideW()) == (2, 2, 2, 2) and shape(ins[0])[1] % 2 == 0
+            add('pool', ins)
+        elif kind == 'PAD':                                   # more channels, filled with 0: see 'add'
+            before, after = const[ins[1]][:, 0], const[ins[1]][:, 1]
+            assert not before.any() and not after[:3].any()
+            made[out] = made[ins[0]]
+        elif kind == 'CONCATENATION':                         # results one after the other, as they will be in memory anyway
+            made[out] = [made[i] for i in ins]
         elif kind in ('ADD', 'MUL'):
             assert act(options(tflite.AddOptions if kind == 'ADD' else tflite.MulOptions)) == 'linear'
             if ins[1] in const:                               # per channel: becomes an op that does factor and bias
@@ -136,7 +153,7 @@ def read(path):
                 one, nil = np.ones(channels, np.float32), np.zeros(channels, np.float32)
                 add('scale', ins[:1], w=one if kind == 'ADD' else value, b=value if kind == 'ADD' else nil)
             else:
-                if kind == 'MUL' and np.prod(shape(ins[0])) < np.prod(shape(ins[1])):
+                if np.prod(made[ins[0]].shape) < np.prod(made[ins[1]].shape):        # the smaller one second
                     ins = ins[::-1]
                 add(kind.lower(), ins)
         elif kind == 'RESHAPE':                               # same numbers in the same order: nothing to compute
@@ -171,8 +188,41 @@ def read(path):
             add('spread', [x], w=const[w], b=const[b])        # each pixel becomes 2 x 2 pixels, w: [out, 2, 2, in]
         else:
             sys.exit(f'operation {kind} is not supported')
-    assert made[int(graph.Outputs(0))] is ops[-1]
-    return ops
+    results = [made[int(graph.Outputs(i))] for i in range(graph.OutputsLength())]
+    if len(results) == 1:
+        assert results[0] is ops[-1]
+        return ops
+    return heads(ops, results)
+
+
+def heads(ops, results):
+    """Networks with several results: layers that read the same tensor become one, their channels one after the other.
+    The order of the numbers in the .bin file's result is printed; faces.js depends on it."""
+    results = [r for group in results for r in (group if isinstance(group, list) else [group])]
+    results = sorted((r for r in results if r.kind == 'conv'), key=lambda r: r.shape[2])       # drops 'tongue out', a sigmoid
+    groups = {}
+    for r in results:
+        groups.setdefault(r.ins[0], []).append(r)
+    keep = [o for o in ops if any(o is i for i in needed(results))]
+    for source, parts in groups.items():
+        first = parts[0]
+        assert all((p.size, p.stride, p.pad, p.shape[:2]) == (first.size, first.stride, first.pad, first.shape[:2]) for p in parts)
+        merged = Op('conv', [source], first.shape[:2] + (sum(p.shape[2] for p in parts),), w=np.concatenate([p.w for p in parts]),
+                    b=np.concatenate([p.b for p in parts]), stride=first.stride, size=first.size, pad=first.pad, name='+'.join(p.name for p in parts))
+        keep = [o for o in keep if all(o is not p for p in parts)] + [merged]
+        print('result:', merged.shape[:2], 'pixels of', [p.shape[2] for p in parts], 'channels')
+    ends = [Op('flat', [o], o.shape, name='result') for o in keep if o.kind == 'conv' and not users(keep, o)]
+    return keep + ends
+
+
+def needed(ops):
+    seen, todo = [], list(ops)
+    while todo:
+        o = todo.pop()
+        if all(o is not s for s in seen):
+            seen.append(o)
+            todo += o.ins
+    return seen
 
 
 # ---------------------------------------------------------------- 2. simplify
@@ -189,6 +239,18 @@ def replace(ops, old, new):
 
 
 def simplify(ops, fold=True):
+    if ops[-1].kind == 'flat':                                # the face networks
+        for o in [o for o in ops if o.kind == 'activation']:
+            before = o.ins[0]
+            if before.kind in ('conv', 'depthwise') and before.act == 'linear' and len(users(ops, before)) == 1:
+                before.act = o.act
+                replace(ops, o, before)
+            else:
+                assert o.act == 'relu'
+                o.kind, o.act, o.w = 'prelu', 'linear', np.zeros(o.shape[2], np.float32)
+        assert all(o.kind in KINDS for o in ops)
+        return ops
+
     # activation functions become part of the convolution before them
     for o in [o for o in ops if o.kind == 'activation']:
         before = o.ins[0]
@@ -266,6 +328,18 @@ def simplify(ops, fold=True):
     return ops
 
 
+def add_head(ops, path):
+    """A second, small result: average one layer over the picture and put a linear classifier on top. The file holds its
+    weights `w` [result, channel], bias `b` and the number `layer` of the operation in the .tflite file to start from."""
+    head = np.load(path)
+    source = next(o for o in ops if o.name.split('+')[-1] == str(int(head['layer'])))
+    mean = Op('average', [source], (1, 1, source.shape[2]), name='mean')
+    score = Op('conv', [mean], (1, 1, len(head['b'])), w=np.float32(head['w'])[:, None, None], b=np.float32(head['b']), name='head')
+    score.format = 'float32'
+    at = ops.index(source) + 1
+    ops[at:at] = [mean, score, Op('flat', [score], score.shape, name='extra')]
+
+
 # ---------------------------------------------------------------- 3. plan
 
 def rows_needed(o, k, y1):
@@ -281,6 +355,8 @@ def rows_needed(o, k, y1):
         return (y1 - 1) * h // o.shape[0] + 1
     if o.kind == 'output':
         return (y1 + 1) // 2
+    if o.kind == 'pool':
+        return 2 * y1
     return min(h, y1)
 
 
@@ -297,6 +373,8 @@ def first_row(o, k, y0):
         return y0 * h // o.shape[0]
     if o.kind == 'output':
         return y0 // 2
+    if o.kind == 'pool':
+        return 2 * y0
     return 0 if h == 1 else y0
 
 
@@ -337,23 +415,28 @@ def plan(ops, stream=True):
 
     def floats(o):                                            # memory for the rows that are kept, see nn.c
         h, w, c = o.shape
-        if o.kind == 'output' or o is picture:
+        if o.kind in ('output', 'flat') or o is picture:
             return h * w * c
         return o.rows * ((w + 3) // 4 * 4) * ((c + 7) // 8 * 8)
 
     # place: largest first, at the lowest address that is free during all the stages in which it is needed
     picture = Op('pixels', [], ops[0].shape[:2] + (1,))                                      # RGBA, 4 bytes = 1 float
     picture.rows = picture.shape[0]
-    placed = []
-    for o in sorted(ops + [picture], key=lambda o: -floats(o)):
+    placed, flat = [], [o for o in ops if o.kind == 'flat']                                  # several results are placed as one
+    extra = 4 * sum(floats(o) for o in flat[1:])
+    for o in sorted([o for o in ops if o not in flat[1:]] + [picture], key=lambda o: -floats(o)):
         begin = 0 if o is picture else stage[o]
         end = stage[ops[0]] if o is picture else max([begin] + [stage[u] for u in users(ops, o)])
-        size = (floats(o) * 4 + 16 + 63) // 64 * 64           # softmax() writes a little past the end
+        if flat and o is flat[0]:
+            begin, end = min(stage[f] for f in flat), len(ops)
+        size = (floats(o) * 4 + 16 + (extra if flat and o is flat[0] else 0) + 63) // 64 * 64   # softmax() writes a little past the end
         o.offset = 0
         for at, bytes_, b, e in sorted(placed):
             if b <= end and e >= begin and at < o.offset + size and at + bytes_ > o.offset:
                 o.offset = at + bytes_
         placed.append((o.offset, size, begin, end))
+    for a, b in zip(flat, flat[1:]):
+        b.offset = a.offset + 4 * floats(a)
     return max(p[0] + p[1] for p in placed), picture.offset
 
 
@@ -391,6 +474,8 @@ def write(ops, path, stream=True):
             weights, bias = put(np.asarray(o.w, o.format)), put(np.float32(o.b))
         elif o.kind == 'scale':
             weights, bias = put(np.float32(o.w)), put(np.float32(o.b))
+        elif o.kind == 'prelu':
+            weights = put(np.float32(o.w))
         elif o.kind == 'swap':
             size, stride = o.swap[:2], o.swap[2] // o.shape[2]
         ins = [ops.index(i) for i in o.ins] + [-1, -1]
@@ -398,8 +483,12 @@ def write(ops, path, stream=True):
                              o.offset, *o.shape, o.rows, *size, stride, *o.pad, FORMATS.index(o.format),
                              weights, scales, bias)
     (h, w, _), (out_h, out_w, channels) = ops[0].shape, ops[-1].shape
+    flat = [o for o in ops if o.kind == 'flat']
+    if ops[-1].kind == 'flat':
+        out_h, out_w, channels = 1, 1, sum(int(np.prod(o.shape)) for o in flat)
+        flat = []
     head = struct.pack('<10i2f4i', MAGIC, 64 + len(table), len(ops), w, h, out_w, out_h, channels, arena, picture,
-                       ops[0].w, ops[0].b, 0, 0, 0, 0) + table
+                       ops[0].w, ops[0].b, flat[0].offset if flat else 0, flat[0].shape[2] if flat else 0, 0, 0) + table
     with open(path, 'wb') as f:
         f.write(head + payload)
     return len(head) + len(payload), arena
@@ -420,6 +509,7 @@ def main():
                         help='format of the convolution weights')
     parser.add_argument('--precise', default='', metavar='N,N,...',
                         help='with int8: store the weights of these operations (numbers as in --list) as int16')
+    parser.add_argument('--head', metavar='FILE.npz', help='weights of a classifier for the whole picture, see add_head()')
     parser.add_argument('--no-fold', action='store_true', help='keep linear layers separate')
     parser.add_argument('--no-stream', action='store_true', help='compute every tensor completely, for debugging')
     parser.add_argument('--list', action='store_true', help='print the resulting operations')
@@ -432,6 +522,8 @@ def main():
             o.format = 'int16' if args.weights == 'int8' and i in precise else args.weights
         if o.kind == 'depthwise':                             # small, so not worth any loss
             o.format = 'float16' if args.weights.startswith('int') else args.weights
+    if args.head:
+        add_head(ops, args.head)
     size, arena = write(ops, args.target, not args.no_stream)
     if args.list:
         for i, o in enumerate(ops):

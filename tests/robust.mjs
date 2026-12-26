@@ -211,11 +211,84 @@ test('quick taps are read once, with the last one', async () => {
   await ctx.close();
 });
 
+test('a big batch, a tap and a late people finder do not get in each other\'s way', async () => {
+  let go; const wait = new Promise((r) => { go = r; });
+  const { page, ctx } = await app.open({ path: '#convert', before: (page, ctx) => ctx.route('**/model/people.bin', async (route) => { await wait; await route.continue().catch(() => {}); }) });
+  await page.waitForTimeout(8300);      // longer than the app waits for the people finder
+  const file = await sample(page), n = 9;
+  await page.setInputFiles('#edFile', Array.from({ length: n }, (_, i) => ({ ...file, name: `${i}.jpg` })));
+  await page.waitForFunction((n) => window.digi.views.convert.items.length === n, n);
+  await page.click(`#edStrip button:nth-child(${n - 1})`);
+  await page.waitForFunction((i) => window.digi.views.convert.items[i].scene, n - 2, { timeout: 20000 });
+  go();
+  await page.waitForFunction(() => window.digi.views.convert.items.every((it) => it.scene?.people), null, { timeout: 60000 });
+  await page.click('#edSave'); await shots(page, n);
+  await page.waitForSelector('#busy', { state: 'hidden' });
+  await ctx.close();
+});
+
+test('the whole photo fits in the viewer on any screen', async () => {
+  const { page, ctx } = await app.open({ path: '#roll' });
+  for (const [w, h] of [[1200, 1600], [1600, 1200], [500, 2000]]) await page.evaluate(async ([w, h]) => {
+    const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').fillRect(0, 0, w, h);
+    const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg')); await window.digi.roll.add({ blob, thumb: blob, w, h, name: 'IMG_0001.JPG', look: 'g7x', from: 'convert' });
+  }, [w, h]);
+  for (const [vw, vh] of [[390, 780], [320, 480], [568, 320], [844, 390], [1280, 800]]) {
+    await page.setViewportSize({ width: vw, height: vh });
+    for (let i = 0; i < 3; i++) {
+      await page.evaluate((i) => window.digi.roll.open(window.digi.roll.photos[i]), i);
+      await page.waitForFunction(() => { const i = document.querySelector('#viewerImg'); return i.complete && i.naturalWidth > 0 && i.getBoundingClientRect().width > 0; });
+      const { box, top, bottom, shape, real } = await page.evaluate(() => {
+        const img = document.querySelector('#viewerImg'), r = img.getBoundingClientRect(), y = (s) => document.querySelector(s).getBoundingClientRect();
+        return { box: [r.left, r.top, r.right, r.bottom], top: y('.viewer-top').bottom, bottom: y('.viewer .actions').top, shape: r.width / r.height, real: img.naturalWidth / img.naturalHeight };
+      });
+      assert.ok(box[0] >= 0 && box[2] <= vw && box[1] >= top - 1 && box[3] <= bottom + 1, `${vw}x${vh}, photo ${i}: ${box.map(Math.round)} between ${Math.round(top)} and ${Math.round(bottom)}`);
+      assert.ok(Math.abs(shape / real - 1) < 0.03, `${vw}x${vh}, photo ${i} is stretched`);
+      await page.click('#viewerClose');
+    }
+  }
+  await ctx.close();
+});
+
+test('an update arrives whole or not at all', async () => {
+  const { createServer } = await import('node:http'), { readFile } = await import('node:fs/promises'), { join, extname } = await import('node:path'), { root } = await import('./boot.mjs');
+  const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.bin': 'application/octet-stream' };
+  // The new version renames something that two files share: any mixture breaks.
+  let version = 1, broken = null;
+  const change = (path, body) => (version === 1 ? body : path === 'js/util.js' || path === 'js/main.js' || path === 'js/camera.js' || path === 'js/editor.js' || path === 'js/roll.js' ? String(body).replaceAll('toast', 'toastTwo').replaceAll("'#toastTwo'", "'#toast'") : path === 'index.html' ? String(body).replace('<title>', `<title>V${version} `) : body);
+  const server = createServer(async (req, res) => {
+    const path = new URL(req.url, 'http://x').pathname.replace(/^\/app\//, '') || 'index.html';
+    if (path === broken) { req.socket.destroy(); return; }
+    try { const body = await readFile(join(root, path)); res.writeHead(200, { 'content-type': types[extname(path)] || 'text/plain', 'cache-control': 'max-age=600' }); res.end(change(path, body)); } catch { res.writeHead(404); res.end(); }
+  });
+  await new Promise((r) => server.listen(0, r)); const url = `http://localhost:${server.address().port}/app/#roll`;
+  const ctx = await app.browser.newContext(), page = await ctx.newPage(), errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const start = async (go) => { await go(); await page.waitForFunction(() => window.digi, null, { timeout: 20000 }); return page.title(); };
+  const stored = () => page.evaluate(async () => (await (await (await caches.open('digi-state')).match('state'))?.json()) || {});
+  const until = async (f, what) => { for (let i = 0; i < 100; i++) { if (f(await stored())) return; await page.waitForTimeout(100); } assert.fail(what); };
+  await start(() => page.goto(url)); await until((s) => s.now, 'the app should be stored');
+  await page.evaluate(() => navigator.serviceWorker.ready); await page.waitForFunction(() => navigator.serviceWorker.controller);
+  version = 2; broken = 'js/util.js';      // half of the new version cannot be had
+  assert.doesNotMatch(await start(() => page.reload()), /V2/); await page.waitForTimeout(3000);
+  assert.ok(!(await stored()).next, 'half a version should not be kept');
+  broken = null;
+  assert.doesNotMatch(await start(() => page.reload()), /V2/, 'the old version goes on while the new one is fetched');
+  await page.keyboard.press('Shift');      // the app is being used: no surprises now
+  await until((s) => s.next, 'the new version should be stored'); await page.waitForTimeout(500);
+  assert.doesNotMatch(await page.title(), /V2/, 'an app in use should not start again');
+  assert.match(await start(() => page.reload()), /V2/);
+  version = 3; await start(() => page.reload());      // nothing done yet: the new version starts by itself
+  await page.waitForFunction(() => /V3/.test(document.title) && window.digi, null, { timeout: 15000 });
+  assert.deepEqual(errors, [], 'no mixture of versions');
+  await ctx.close(); server.close();
+});
+
 test('works offline and on a connection that hangs, next to other apps', async () => {
   const { page, ctx } = await app.open({ path: '#roll' });
   await page.evaluate(() => caches.open('someone-elses'));
   await page.evaluate(() => navigator.serviceWorker.ready);
-  await page.waitForFunction(async () => (await (await caches.open((await caches.keys()).find((k) => /^digi-v/.test(k)))).keys()).length > 15, null, { timeout: 15000 });
+  await page.waitForFunction(async () => (await (await caches.open((await caches.keys()).find((k) => /^digi-app/.test(k)))).keys()).length > 15, null, { timeout: 15000 });
   await page.waitForFunction(() => window.digi.reader.state === 'ready', null, { timeout: 20000 });
   await page.waitForTimeout(500);
   assert.ok((await page.evaluate(() => caches.keys())).includes('someone-elses'), 'caches of other apps stay');

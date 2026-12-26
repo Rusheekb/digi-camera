@@ -1,4 +1,4 @@
-/* nn.c: a very small neural-network runtime for two image segmentation models.
+/* nn.c: a very small neural-network runtime for the networks in model/ (people, faces).
  *
  * It is compiled to WebAssembly without libc and without imports (see build.sh). Everything that can be
  * decided ahead of time - the list of operations, tensor shapes, where each tensor lives in memory - is
@@ -44,7 +44,7 @@ typedef v128_t V;
 
 /* ---------------------------------------------------------------- model file, see convert.py */
 
-enum { INPUT, CONV, DEPTHWISE, ADD, MUL, SCALE, SWAP, ATTEND, AVERAGE, BILINEAR, NEAREST, OUTPUT };
+enum { INPUT, CONV, DEPTHWISE, ADD, MUL, SCALE, SWAP, ATTEND, AVERAGE, BILINEAR, NEAREST, OUTPUT, PRELU, POOL, FLAT };
 enum { LINEAR, RELU, HARD_SWISH, SIGMOID, SOFTMAX };
 enum { F32, F16, I8, I16 };
 
@@ -53,7 +53,8 @@ typedef struct {
   int32_t in_w, in_h, out_w, out_h, out_c;
   int32_t arena_bytes, input_offset;
   float in_scale, in_bias;               /* pixel value 0..255 -> network input */
-  int32_t reserved[4];
+  int32_t extra_offset, extra_size;      /* a second, small result (what kind of scene this is), if there is one */
+  int32_t reserved[2];
 } Header;
 
 typedef struct {                         /* one operation and the tensor that it produces */
@@ -208,7 +209,7 @@ KERNEL void panel_int(const int16_t *a, int px, int n, int len, int segs, int ju
 #define FIRST_ROW(o, y0) ((y0) * (o)->stride - (o)->top)
 #define LAST_ROW(o, y1) (((y1) - 1) * (o)->stride - (o)->top + (o)->kh)
 
-INLINE int depth_of(const Op *in) { return round_up(in->c, 4); }                  /* 4 for the RGB input */
+INLINE int depth_of(const Op *in) { return in->c <= 4 ? 4 : round_up(in->c, 8); }    /* 4 for the RGB input */
 INLINE int width_of(const Op *o) { return max((o->w - 1) * o->stride + o->kw, pixels(o)); }  /* with padding */
 
 typedef struct {
@@ -243,10 +244,11 @@ static void left_int(const Op *o, const State *s, int y0, int y1, Left *l) {
   l->data = scratch; l->row = values * 2; l->px = o->stride * depth;
   l->len = o->kw * depth / GROUP; l->jump = values - o->kw * depth;
   V m = F4(0);                                                     /* largest absolute value */
-  for (int y = max(first, 0); y < min(last, in->h); y++) {
-    const float *x = block(in, y, 0);
-    for (int i = 0; i < pixels(in) * blocks(in) * 8; i += 4) m = MAX4(m, wasm_f32x4_abs(LD(x + i)));
-  }
+  for (int y = max(first, 0); y < min(last, in->h); y++)
+    for (int b = 0; b < blocks(in); b++) {
+      const float *x = block(in, y, b);
+      for (int i = 0; i < in->w * 8; i += 4) m = MAX4(m, wasm_f32x4_abs(LD(x + i)));
+    }
   const float top = highest(m);
   const V k = F4(top > 0 ? s->peak / top : 0), magic = F4(12582912.f);
   l->unit = top / s->peak;
@@ -351,10 +353,39 @@ static void input_row(const Op *o, int y) {                        /* RGBA bytes
   }
 }
 
+/* The second input may have fewer channels. The missing ones count as 0. */
 static void add_row(const Op *o, int y) {
-  const float *a = block(&ops[o->in0], y, 0), *b = block(&ops[o->in1], y, 0);
+  const Op *second = &ops[o->in1];
+  const float *a = block(&ops[o->in0], y, 0), *b = block(second, y, 0);
   float *out = block(o, y, 0);
-  for (int i = 0; i < pixels(o) * blocks(o) * 8; i += 4) ST(out + i, ADD4(LD(a + i), LD(b + i)));
+  const int both = pixels(o) * blocks(second) * 8, all = pixels(o) * blocks(o) * 8;
+  for (int i = 0; i < both; i += 4) ST(out + i, ADD4(LD(a + i), LD(b + i)));
+  for (int i = both; i < all; i += 4) ST(out + i, LD(a + i));
+}
+
+/* x where it is positive, x * slope where it is not; one slope per channel (all 0: the usual RELU) */
+static void prelu_row(const Op *o, const State *s, int y) {
+  for (int b = 0; b < blocks(o); b++) {
+    const float *a = block(&ops[o->in0], y, b), *f = (float *)s->w + b * 8;
+    float *out = block(o, y, b);
+    const V f0 = LD(f), f1 = LD(f + 4), nil = F4(0);
+    for (int i = 0; i < pixels(o) * 8; i += 8) {
+      const V u = LD(a + i), v = LD(a + i + 4);
+      ST(out + i, MADD4(MIN4(u, nil), f0, MAX4(u, nil)));
+      ST(out + i + 4, MADD4(MIN4(v, nil), f1, MAX4(v, nil)));
+    }
+  }
+}
+
+/* the largest value of each 2 x 2 pixels */
+static void pool_row(const Op *o, int y) {
+  const Op *in = &ops[o->in0];
+  for (int b = 0; b < blocks(o); b++) {
+    const float *p = block(in, 2 * y, b), *q = block(in, 2 * y + 1, b);
+    float *out = block(o, y, b);
+    for (int x = 0; x < o->w; x++, p += 16, q += 16, out += 8)
+      for (int i = 0; i < 8; i += 4) ST(out + i, MAX4(MAX4(LD(p + i), LD(p + i + 8)), MAX4(LD(q + i), LD(q + i + 8))));
+  }
 }
 
 /* x * factor + bias, both per channel. MUL: the factor is the only pixel in a row of the second input. */
@@ -473,6 +504,15 @@ static void output_row(const Op *o, int y) {
   if (o->act == SOFTMAX) softmax(out, o->c, o->w); else activate(out, o->w * o->c, o->act);
 }
 
+/* The same without any change of size: the numbers of a tensor in their natural order. */
+static void flat_row(const Op *o, int y) {
+  float *out = result_row(o, y);
+  for (int c = 0; c < o->c; c++) {
+    const float *x = block(&ops[o->in0], y, c / 8) + c % 8;
+    for (int i = 0; i < o->w; i++) out[i * o->c + c] = x[i * 8];
+  }
+}
+
 /* ---------------------------------------------------------------- running */
 
 /* How many rows of input k must exist before output rows up to y1 can be computed.
@@ -485,6 +525,7 @@ static int rows_needed(const Op *o, int k, int y1) {
     case BILINEAR: return sample(y1 - 1, in->h, o->h).b + 1;
     case NEAREST: return (y1 - 1) * in->h / o->h + 1;
     case OUTPUT: return (y1 + 1) / 2;
+    case POOL: return 2 * y1;
   }
   return y1;
 }
@@ -513,6 +554,9 @@ static void produce(int i, int upto) {
           case BILINEAR: bilinear_row(o, s, y); break;
           case NEAREST: nearest_row(o, y); break;
           case OUTPUT: output_row(o, y); break;
+          case PRELU: prelu_row(o, s, y); break;
+          case POOL: pool_row(o, y); break;
+          case FLAT: flat_row(o, y); break;
         }
     }
     s->done = y1;
@@ -562,6 +606,7 @@ EXPORT("plan") void *plan(int payload_bytes) {
     }
     if (o->kind == DEPTHWISE) s->w = take(channels * (o->kh * o->kw + 1) * 4);
     if (o->kind == SCALE) { s->w = take(channels * 4); s->bias = take(channels * 4); }
+    if (o->kind == PRELU) s->w = take(channels * 4);
     if (o->kind == BILINEAR) { s->w = take(o->w * sizeof(Between)); work = max(work, in->w * 32); }
     if (o->kind == ATTEND) work = max(work, in->w * 4);
   }
@@ -628,13 +673,20 @@ EXPORT("load") void load(void) {
       float *to = s->w;
       for (int p = 0; p < o->c; p += 8)
         for (int t = -1; t < o->kh * o->kw; t++)
-          for (int c = p; c < p + 8; c++) *to++ = t < 0 ? bias[c] : stored(file + o->weights, o->format, t * o->c + c);
+          for (int c = p; c < p + 8; c++) *to++ = c >= o->c ? 0 : t < 0 ? bias[c] : stored(file + o->weights, o->format, t * o->c + c);
     }
     if (o->kind == SCALE)
       for (int c = 0; c < o->c; c++) { ((float *)s->w)[c] = ((const float *)(file + o->weights))[c]; s->bias[c] = bias[c]; }
+    if (o->kind == PRELU) for (int c = 0; c < o->c; c++) ((float *)s->w)[c] = ((const float *)(file + o->weights))[c];
     if (o->kind == BILINEAR) for (int x = 0; x < o->w; x++) ((Between *)s->w)[x] = sample(x, ops[o->in0].w, o->w);
   }
 }
 
 EXPORT("input") void *input(void) { return arena + head->input_offset; }
-EXPORT("output") void *output(void) { return result_row(&ops[head->ops - 1], 0); }
+/* A network can end with several results (FLAT). They follow each other in memory. */
+EXPORT("output") void *output(void) {
+  int i = head->ops - 1;
+  while (ops[i].kind == FLAT && ops[i - 1].kind == FLAT) i--;
+  return result_row(&ops[i], 0);
+}
+EXPORT("extra") void *extra(void) { return arena + head->extra_offset; }

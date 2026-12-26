@@ -1,9 +1,11 @@
 // Finds people in a photo: hair, skin, face, clothes. Runs a small neural
-// network (model/, see README for its origin) on this device.
+// network (model/, see README for its origin) on this device. Also loads the
+// two networks that faces.js needs.
 import { createNet } from './nn.js';
 
 const HERE = new URL('../model/', import.meta.url);
-const CACHE = 'digi-model-1';   // kept across app updates, also when offline
+const CACHE = 'digi-model-2';   // kept across app updates, also when offline: a changed network needs a new name
+const FILES = { people: 'people.bin', find: 'find.bin', face: 'face.bin' }, BYTES = 5.9e6;      // all together, for the progress
 const EMPTY = 0.004;            // share of the frame below which there is nobody
 const STALL = 15000;            // ms without any data after which a download is given up
 
@@ -20,13 +22,12 @@ async function fetchBytes(name, onProgress) {
       if (!res.ok) throw new Error(`${name}: ${res.status}`);
       if (cache) cache.put(url, res.clone()).catch(() => {});
     }
-    const total = Number(res.headers.get('content-length')) || 0;
     if (!res.body || !onProgress) return await res.arrayBuffer();
     const parts = [], reader = res.body.getReader(); let got = 0;
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      alive(); parts.push(value); got += value.length; onProgress(got, Math.max(total, got));
+      alive(); parts.push(value); got += value.length; onProgress(got);
     }
     const out = new Uint8Array(got); let at = 0;
     for (const p of parts) { out.set(p, at); at += p.length; }
@@ -34,9 +35,11 @@ async function fetchBytes(name, onProgress) {
   } finally { clearTimeout(timer); }
 }
 
-export async function loadNet(onProgress) {
-  const [wasm, model] = await Promise.all([fetchBytes('nn.wasm'), fetchBytes('people.bin', onProgress)]);
-  return createNet(wasm, model);
+export async function loadNets(onProgress) {
+  const got = {}, part = (name) => (bytes) => { got[name] = bytes; onProgress?.(Math.min(1, Object.values(got).reduce((a, b) => a + b, 0) / BYTES)); };
+  const wasm = fetch(new URL('nn.wasm', HERE)).then((r) => { if (!r.ok) throw new Error(`nn.wasm: ${r.status}`); return r.arrayBuffer(); });      // belongs to nn.js: same version
+  const nets = await Promise.all(Object.entries(FILES).map(async ([name, file]) => { const bytes = await fetchBytes(file, part(name)); return [name, await createNet(await wasm, bytes)]; }));
+  return Object.fromEntries(nets);
 }
 
 // Area-average (or, when enlarging, bilinear) copy of a part of an RGBA picture.
@@ -68,16 +71,43 @@ export function resize(src, sw, sh, box, w, h) {
 }
 
 const FULL = { x: 0, y: 0, w: 1, h: 1 };
+const PLACES = ['indoors', 'night', 'golden', 'day'];      // golden: sunset, low sun
+
+// Where the network sees the skin of a face: centre and size of each patch, in
+// pixels of the picture, biggest first.
+function facePatches({ data, w: N, h: M, box }, C, w, h) {
+  const seen = new Uint8Array(N * M), list = [], stack = [];
+  for (let s = 0; s < N * M; s++) {
+    if (seen[s] || data[s * C + 3] < 0.5) continue;
+    let a = 0, x = 0, y = 0; stack.push(s); seen[s] = 1;
+    while (stack.length) {
+      const i = stack.pop(), u = i % N, v = (i - u) / N; a++; x += u + 0.5; y += v + 0.5;
+      for (const j of [u ? i - 1 : -1, u < N - 1 ? i + 1 : -1, i - N, i + N]) if (j >= 0 && j < N * M && !seen[j] && data[j * C + 3] >= 0.5) { seen[j] = 1; stack.push(j); }
+    }
+    const size = 1.3 * Math.sqrt(a * box.w * w / N * box.h * h / M);
+    if (a > 8 && size > 12) list.push({ x: (box.x + x / a / N * box.w) * w, y: (box.y + y / a / M * box.h) * h, size });
+  }
+  return list.sort((a, b) => b.size - a.size).slice(0, 8);
+}
 
 /**
- * Class confidences for an RGBA picture: { w, h, data, box }, or null when
- * nobody is there. A person who fills only part of the frame gets a second,
- * closer look, which finds hands, hair and edges the first one misses.
+ * What is in an RGBA picture: { seg, patches, place }.
+ * seg: class confidences { w, h, data, box }, or null when nobody is there. A
+ * person who fills only part of the frame gets a second, closer look, which
+ * finds hands, hair and edges the first one misses.
+ * patches: where facial skin is, for findFaces().
+ * place: how likely the photo was taken indoors, at night, at golden hour, in
+ * daylight (adds up to 1).
  */
 export function findPeople(net, rgba, w, h, { quick = false } = {}) {
-  const N = net.width, M = net.height, C = net.channels;
-  const look = (box) => ({ w: N, h: M, box, data: net.run(resize(rgba, w, h, box, N, M)) });
-  const first = look(FULL);
+  const look = (box) => ({ w: net.width, h: net.height, box, data: net.run(resize(rgba, w, h, box, net.width, net.height)) });
+  const first = look(FULL), scores = net.extra(), top = Math.max(...scores), odds = Array.from(scores, (x) => Math.exp(x - top)), all = odds.reduce((a, b) => a + b);
+  const seg = closer(first, look, w, h, net.channels, quick);
+  return { seg, patches: seg ? facePatches(seg, net.channels, w, h) : [], place: Object.fromEntries(PLACES.map((name, i) => [name, odds[i] / all])) };
+}
+
+function closer(first, look, w, h, C, quick) {
+  const { w: N, h: M } = first;
 
   const cols = new Float64Array(N), rows = new Float64Array(M); let area = 0;
   for (let y = 0; y < M; y++) for (let x = 0; x < N; x++) if (first.data[(y * N + x) * C] < 0.5) { cols[x]++; rows[y]++; area++; }

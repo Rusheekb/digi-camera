@@ -7,17 +7,21 @@ export const BASE = {
   flat: 1,         // how far the light on the person is brought to a normal amount of shape
   round: 0.5,      // frontal light: brightest facing the camera, falling off at the edges
   form: 1,         // the same for cheekbones, nose, shoulders: how far they are brought to a normal height
+  mould: 1,        // on faces whose shape is known: how much of the present light is replaced by that of the flash
+  punchy: 0,       // extra flash on top of that, in logit units
   drop: 1.0,       // under-exposure of the background (1 = as usual for this kind of scene)
+  black: 0,        // how far the background falls to black instead
   spill: 0.7,      // share of the flash that still reaches things near the person
   ev: 0,           // overall exposure
   evLook: 0,       // ... and what a look adds of its own
   wb: 0.85,        // neutral whites: how much of a colour cast is removed
   keepWarm: 0.40,  // ... except this share of warm light in the background (lamps, sunset)
   keepCool: 0.25,  // ... and of cool light (dusk)
+  dusk: 0,         // treat any sky as an evening sky: keep its colours and make them richer
   warm: 0,         // manual warmth
   tan: 0.5,        // depth of skin colour
   shine: 0.5,      // specular highlights on skin and hair
-  smooth: 0.36,    // skin smoothing
+  smooth: 0.32,    // skin smoothing
   clean: 0.5,      // noise and compression clean-up away from the subject
   contrast: 0.18,  // S-curve
   punch: 1,        // automatic black and white points
@@ -34,13 +38,13 @@ export const BASE = {
 export const LOOKS = [
   { id: 'g7x', name: 'G7X', hint: 'Clean flash on you, everything else a step darker', p: {} },
   { id: 'night', name: 'Night', hint: 'Hard flash: the background falls to black',
-    p: { drop: 1.8, spill: 0.55, shine: 0.9, form: 1.0, round: 0.8, contrast: 0.24, keepWarm: 0.35, wb: 0.95 } },
+    p: { black: 0.9, spill: 0.3, punchy: 0.5, shine: 1.0, mould: 1.3, round: 0.9, contrast: 0.26, keepWarm: 0.35, wb: 0.95 } },
   { id: 'sunset', name: 'Sunset', hint: 'Flash at golden hour, sky kept rich',
-    p: { drop: 1.3, keepWarm: 1.0, keepCool: 0.8, vib: 0.55, deep: 0.8, tan: 0.7, shine: 0.6, contrast: 0.22 } },
+    p: { drop: 1.35, dusk: 1, keepWarm: 0.45, keepCool: 0.6, punchy: 0.15, vib: 0.35, deep: 0.9, tan: 0.6, shine: 0.7, mould: 1.1, contrast: 0.22 } },
   { id: 'day', name: 'Day', hint: 'Fill flash in daylight: bright, crisp, clear colours',
     p: { drop: 0.3, evLook: 0.125, vib: 0.35, deep: 0.9, contrast: 0.12, clarity: 0.24 } },
   { id: 'soft', name: 'Soft', hint: 'Glowing skin, gentle contrast, a little bloom',
-    p: { drop: 0.5, evLook: 0.10, glow: 0.38, smooth: 0.75, contrast: 0.08, clarity: 0.05, sharp: 0.22, shine: 0.35, punch: 0.7, tan: 0.4 } },
+    p: { drop: 0.5, evLook: 0.10, glow: 0.7, smooth: 0.7, contrast: 0.08, clarity: 0.04, sharp: 0.2, shine: 0.4, punch: 0.6, tan: 0.4 } },
   { id: 'clean', name: 'Clean', hint: 'Only the edit, no added flash. For photos taken with flash',
     p: { flash: 0, drop: 0, shine: 0.25 } },
 ];

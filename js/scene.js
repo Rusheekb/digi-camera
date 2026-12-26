@@ -5,14 +5,16 @@
 // Pure number crunching on typed arrays: no DOM, no WebGL, so it runs in Node
 // and in a worker as well as on the page.
 //
-//   analyse(rgba, w, h, seg)  once per photo      -> scene
-//   plan(scene, params)       on every adjustment -> uniforms for engine.js
+//   analyse(rgba, w, h, found)  once per photo      -> scene
+//   plan(scene, params)         on every adjustment -> uniforms for engine.js
 //
 // Light is handled in "logit" units: brightness y (0..1) is moved with
 // logit(y') = logit(y) + shift. A positive shift behaves like extra light that
 // can never blow out white, a negative one like underexposure that keeps
 // highlights alive. The measured before/after pairs in docs/RESEARCH.md follow
 // this curve closely.
+
+import { shapeOf, relightFace } from './faces.js';
 
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const mix = (a, b, t) => a + (b - a) * t;
@@ -24,7 +26,7 @@ const cube = (x) => x * x * x;
 const LIN = new Float32Array(256);
 for (let i = 0; i < 256; i++) { const c = i / 255; LIN[i] = c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }
 
-const PROBE = 8;            // numbers per sample in scene.probe
+const PROBE = 12;           // numbers per sample in scene.probe
 export const CLASSES = 6;   // background, hair, body skin, face skin, clothes, other
 
 // ── small image helpers ────────────────────────────────────────────────────
@@ -177,6 +179,24 @@ function guidedCoefficients(G, p, eps0, doubt) {
   return out;
 }
 
+// Where such a mask loses a part of a face, because that has the colours of what
+// is behind it, the network's own mask takes over. Single hairs stay as they are.
+function mend(coef, shapes, which, r, g, b, w) {
+  for (const s of shapes) {
+    const lack = new Float32Array(s.w * s.h);
+    for (let y = 0; y < s.h; y++) for (let x = 0; x < s.w; x++) {
+      const q = y * s.w + x, i = (s.y + y) * w + s.x + x, c = i * 4;
+      if (s.sure[q] > 0) lack[q] = s.sure[q] * Math.max(s.net[q * 2 + which] - (coef[c] * r[i] + coef[c + 1] * g[i] + coef[c + 2] * b[i] + coef[c + 3]), 0);
+    }
+    const much = blur(lack, s.w, s.h, Math.max(1, 0.03 * s.size), 2);
+    for (let y = 0; y < s.h; y++) for (let x = 0; x < s.w; x++) {
+      const q = y * s.w + x, c = ((s.y + y) * w + s.x + x) * 4, k = s.sure[q] * ramp(0.05, 0.18, much[q]);
+      if (k > 0) { for (let j = 0; j < 3; j++) coef[c + j] *= 1 - k; coef[c + 3] = mix(coef[c + 3], s.net[q * 2 + which], k); }
+    }
+  }
+  return coef;
+}
+
 // ── people ─────────────────────────────────────────────────────────────────
 
 // Connected areas of a mask: a number for each pixel (0 = none), and their sizes.
@@ -197,12 +217,18 @@ function regions(m, min, w, h) {
 }
 
 // Passers-by far behind the subject should not be lit by the flash: scale each
-// connected person region by its size relative to the biggest one.
-function focusOnSubject(P, w, h) {
+// connected person region by its size relative to the biggest one. Friends in the
+// second row belong to the picture: their faces are not much smaller.
+function focusOnSubject(P, w, h, shapes) {
   const { label, areas } = regions(P, 0.35, w, h), big = areas.reduce((m, a) => Math.max(m, a), 0);
   if (big <= 0) return { weight: null, big: 0 };
-  const weight = new Float32Array(w * h).fill(1);
-  for (let i = 0; i < P.length; i++) if (label[i]) weight[i] = ramp(0.02, 0.16, areas[label[i]] / big);
+  const weight = new Float32Array(w * h).fill(1), part = areas.map((a) => ramp(0.02, 0.16, a / big)), most = shapes.reduce((m, s) => Math.max(m, s.size), 0);
+  for (const s of shapes) {
+    const seen = new Map();
+    for (let y = 0; y < s.h; y++) for (let x = 0; x < s.w; x++) if (s.inside[y * s.w + x]) { const id = label[(s.y + y) * w + s.x + x]; if (id) seen.set(id, (seen.get(id) || 0) + 1); }
+    for (const [id, k] of seen) if (k > 0.3 * s.size * s.size * 0.7) part[id] = Math.max(part[id], ramp(0.25, 0.60, s.size / most));
+  }
+  for (let i = 0; i < P.length; i++) if (label[i]) weight[i] = part[label[i]];
   return { weight, big };
 }
 
@@ -215,17 +241,15 @@ function settle(m, w, h) {
   return { mask: m.map((x, i) => mix(x, wide[i], doubt[i])), doubt, maybe };
 }
 
-// Something the network has no class for (a pet, a drink, a flower) can be lit
-// by tapping it. Grows a region from that point: cheap inside one surface,
+// How far every pixel is from the ones where D is 0: cheap inside one surface,
 // expensive across edges.
-function growFrom(aim, L, A, B, w, h) {
-  const long = Math.max(w, h), D = new Float32Array(w * h).fill(1e6), edge = 0.25 * long / 0.15;
-  D[clamp(Math.floor(aim.y * h), 0, h - 1) * w + clamp(Math.floor(aim.x * w), 0, w - 1)] = 0;
+function travel(D, L, A, B, w, h, passes = 3) {
+  const edge = 0.25 * Math.max(w, h) / 0.15;
   const step = (i, j, d) => {
     const c = D[j] + d + edge * (Math.abs(L[i] - L[j]) + Math.abs(A[i] - A[j]) + Math.abs(B[i] - B[j]));
     if (c < D[i]) D[i] = c;
   };
-  for (let pass = 0; pass < 3; pass++) {
+  for (let pass = 0; pass < passes; pass++) {
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       const i = y * w + x;
       if (x > 0) step(i, i - 1, 1);
@@ -237,7 +261,44 @@ function growFrom(aim, L, A, B, w, h) {
       if (y < h - 1) { step(i, i + w, 1); if (x > 0) step(i, i + w - 1, 1.41); if (x < w - 1) step(i, i + w + 1, 1.41); }
     }
   }
-  return D.map((d) => 1 - ramp(0.12 * long, 0.30 * long, d));
+  return D;
+}
+
+// Something the network has no class for (a pet, a drink, a flower) can be lit
+// by tapping it: whatever is on the same surface as that point.
+function growFrom(aim, L, A, B, w, h) {
+  const long = Math.max(w, h), D = new Float32Array(w * h).fill(1e6);
+  D[clamp(Math.floor(aim.y * h), 0, h - 1) * w + clamp(Math.floor(aim.x * w), 0, w - 1)] = 0;
+  return travel(D, L, A, B, w, h).map((d) => 1 - ramp(0.12 * long, 0.30 * long, d));
+}
+
+// Black clothes at night, white pyjamas on white sheets, people out of focus: the
+// network sees parts of them and hesitates about the rest. There its opinions are
+// averaged within each surface, up to the next edge in the photo, so that a border
+// of the light can only fall where the photo has one. (Edge-aware smoothing after
+// Gastal and Oliveira: a running average that forgets quickly across an edge.)
+function agree(m, L, A, B, w, h) {
+  const n = w * h, long = Math.max(w, h), maybe = blur(m.map((x) => 4 * x * (1 - x)), w, h, 0.030 * long, 2);
+  let open = 0; for (let i = 0; i < n; i++) if (maybe[i] > 0.15) open++;
+  if (open < 0.004 * n) return m;
+  const reach = 0.14 * long, soft = 0.10, passes = 3, [l, a, b] = [L, A, B].map((c) => blur(c, w, h, 1, 1));
+  const gap = (i, j) => 1 + reach / soft * Math.max(Math.abs(l[i] - l[j]) + Math.abs(a[i] - a[j]) + Math.abs(b[i] - b[j]) - 0.010 * l[i], 0);      // shading is no edge
+  const den = m.map((x) => (2 * x - 1) ** 2 + 0.02), num = den.map((k, i) => k * m[i]), left = new Float32Array(n), up = new Float32Array(n), kx = new Float32Array(n), ky = new Float32Array(n);
+  for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) { if (x) left[i] = gap(i, i - 1); if (y) up[i] = gap(i, i - w); }
+  for (let p = 0; p < passes; p++) {
+    const f = -Math.SQRT2 / (reach * Math.sqrt(3) * 2 ** (passes - 1 - p) / Math.sqrt(4 ** passes - 1));
+    for (let i = 0; i < n; i++) { kx[i] = Math.exp(f * left[i]); ky[i] = Math.exp(f * up[i]); }
+    for (const v of [num, den]) {
+      for (let y = 0; y < h; y++) {
+        const o = y * w;
+        for (let i = o + 1; i < o + w; i++) v[i] += kx[i] * (v[i - 1] - v[i]);
+        for (let i = o + w - 2; i >= o; i--) v[i] += kx[i + 1] * (v[i + 1] - v[i]);
+      }
+      for (let i = w; i < n; i++) v[i] += ky[i] * (v[i - w] - v[i]);
+      for (let i = n - w - 1; i >= 0; i--) v[i] += ky[i + w] * (v[i + w] - v[i]);
+    }
+  }
+  return m.map((x, i) => mix(x, ramp(0.15, 0.85, num[i] / den[i]), ramp(0.10, 0.28, maybe[i])));
 }
 
 // ── white balance ──────────────────────────────────────────────────────────
@@ -299,29 +360,12 @@ function findSky(L, a, b, P, w, h) {
   return count > 0.03 * n ? { mask: seen, share: count / n, blue: v / count < -0.010 } : null;
 }
 
-// Is this outdoors? Greenery, sky and sea say so. There the flash only fills in
-// and the scene stays visible; in a room or at night it is the main light, and
-// the background falls away.
-function outdoors(L, a, b, BG, sky) {
-  let green = 0, blue = 0, dusk = 0, all = 1;
-  for (let i = 0; i < L.length; i += 3) {
-    if (BG[i] < 0.6) continue;
-    all++; const c = Math.hypot(a[i], b[i]); if (c < 0.028 || L[i] < 0.16) continue;
-    const h = Math.atan2(b[i], a[i]) * 57.3;
-    if (h > 98 && h < 165) green++;
-    else if (h < -90 && h > -165 && L[i] > 0.36) blue++;
-    else if (sky && sky.mask[i] && L[i] > 0.4 && h > -90 && h < 98) dusk++;
-  }
-  green /= all; blue /= all; dusk /= all;
-  const top = sky ? (sky.blue ? ramp(0.02, 0.10, sky.share) : 0.8 * ramp(0.02, 0.10, Math.min(dusk, blue * 3)) ) : 0;
-  return { open: Math.max(ramp(0.05, 0.22, green), ramp(0.03, 0.16, blue), top), green, blue, dusk };
-}
-
 // Lamps, candles, signs, the sun: small spots that clip and are much brighter
 // than what is around them. (A warm lamp clips in red long before it looks
 // white.) In reality they are far brighter than the picture can show, so they
 // stay bright, and keep their colour, when the room around them gets darker.
-function findLamps(L, r, P, w, h) {
+// Patches of sky between leaves are not brighter than the rest of the sky.
+function findLamps(L, r, P, w, h, skyL) {
   const n = w * h, long = Math.max(w, h), out = new Float32Array(n), seen = new Uint8Array(n), stack = new Int32Array(n);
   const hot = new Uint8Array(n); let any = false;
   for (let i = 0; i < n; i++) if (P[i] < 0.5 && L[i] > 0.7 && (L[i] > 0.94 || r[i] > 0.985)) { hot[i] = 1; any = true; }
@@ -336,7 +380,8 @@ function findLamps(L, r, P, w, h) {
       if (den[i] > 0.05) { step += L[i] - num[i] / den[i]; count++; }
       for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) if (j >= 0 && j < n && hot[j] && !seen[j]) { seen[j] = 1; stack[top++] = j; }
     }
-    const k = (1 - ramp(0.03, 0.08, list.length / n)) * ramp(2, 8, list.length) * ramp(0.10, 0.24, step / Math.max(count, 1));
+    let k = (1 - ramp(0.03, 0.08, list.length / n)) * ramp(2, 8, list.length) * ramp(0.10, 0.24, step / Math.max(count, 1));
+    if (k > 0 && skyL) k *= ramp(0.01, 0.06, list.reduce((s, i) => s + L[i], 0) / list.length - skyL);
     if (k > 0) { any = true; for (const i of list) out[i] = k; }
   }
   if (!any) return null;
@@ -392,14 +437,22 @@ function deepSkin(L, A, B, at, near, w, cast) {
 }
 
 // Every face in the photo: where, how bright, and how deep its skin is.
-function readFaces(L, A, B, mask, near, w, h, cast) {
-  const { label, areas } = regions(mask, 0.6, w, h), big = areas.reduce((m, a) => Math.max(m, a), 0);
-  let faces = [];
-  areas.forEach((area, id) => {
-    if (id && area > 0.12 * big) faces.push({ id, area, at: [] });
+// Those with known points (shapes) are told apart even when they touch, and are
+// measured without eyes, brows and lips.
+function readFaces(L, A, B, mask, near, w, h, cast, shapes) {
+  const { label, areas } = regions(mask, 0.6, w, h), known = new Set();
+  let faces = shapes.map((s) => {
+    const at = [];
+    for (let y = 0; y < s.h; y++) for (let x = 0; x < s.w; x++) {
+      const q = y * s.w + x, i = (s.y + y) * w + s.x + x; if (!s.inside[q] || mask[i] < 0.6) continue;
+      known.add(label[i]); if (s.features[q] < 0.3 && L[i] > 0.02) at.push(i);
+    }
+    return { at, area: at.length * 1.25 };
   });
-  faces.sort((a, b) => b.area - a.area); faces.length = Math.min(faces.length, 8);
-  const byId = []; for (const f of faces) byId[f.id] = f;
+  areas.forEach((area, id) => { if (id && !known.has(id)) faces.push({ id, area, at: [] }); });
+  const big = faces.reduce((m, f) => Math.max(m, f.area), 0);
+  faces = faces.filter((f) => f.area > 0.12 * big).sort((a, b) => b.area - a.area); faces.length = Math.min(faces.length, 8);
+  const byId = []; for (const f of faces) if (f.id) byId[f.id] = f;
   for (let i = 0; i < label.length; i++) if (L[i] > 0.02) byId[label[i]]?.at.push(i);
   faces = faces.filter((f) => f.at.length);
   const seen = near(Math.sqrt(big / (w * h)));
@@ -411,7 +464,7 @@ function readFaces(L, A, B, mask, near, w, h, cast) {
   // People next to each other stand in the same light: if one is much darker,
   // that is mostly the skin.
   const top = Math.max(...faces.map((f) => (f.area > 0.3 * big ? f.L : 0)));
-  for (const f of faces) f.deep = ramp(-0.3, 1.2, f.score + 4 * clamp(Math.log(top / f.L) - 0.12, 0, 0.5));
+  for (const f of faces) { const s = f.score + 4 * clamp(Math.log(top / f.L) - 0.12, 0, 0.5); f.deep = ramp(-0.7, 1.0, s); f.fair = 1 - ramp(-4.4, -1.6, s); }
   return faces;
 }
 
@@ -419,10 +472,12 @@ function readFaces(L, A, B, mask, near, w, h, cast) {
 
 /**
  * rgba: Uint8 pixels, w x h (about 512 px on the long edge is plenty)
- * seg:  null, or { w, h, data, box } with 6 interleaved class confidences
- * aim:  null, or { x, y } in fractions of the frame: light this as well
+ * seg:   null, or { w, h, data, box } with 6 interleaved class confidences
+ * faces: from findFaces(), biggest first
+ * place: null, or how likely this is { indoors, night, golden, day }
+ * aim:   null, or { x, y } in fractions of the frame: light this as well
  */
-export function analyse(rgba, w, h, seg, aim = null) {
+export function analyse(rgba, w, h, { seg = null, faces: points = [], place = null, aim = null } = {}) {
   const n = w * h, long = Math.max(w, h);
   const r = new Float32Array(n), g = new Float32Array(n), b = new Float32Array(n);      // gamma, 0..1
   const L = new Float32Array(n), A = new Float32Array(n), B = new Float32Array(n);      // OKLab
@@ -440,22 +495,45 @@ export function analyse(rgba, w, h, seg, aim = null) {
 
   // Masks at analysis size.
   let P = new Float32Array(n), K = new Float32Array(n), F = new Float32Array(n), H = new Float32Array(n);
-  let hasPerson = false, unsure = null, outline = null, tapped = null, doubt = 0;
+  let hasPerson = false, unsure = null, outline = null, tapped = null, doubt = 0, shapes = [], friends = [];
   if (seg) {
     const bg = classMap(seg, 0, w, h), body = classMap(seg, 2, w, h), cloth = classMap(seg, 4, w, h); H = classMap(seg, 1, w, h); F = classMap(seg, 3, w, h);
     for (let i = 0; i < n; i++) { P[i] = clamp((0.9 - bg[i]) / 0.87, 0, 1); K[i] = Math.min(1, body[i] + F[i]); }   // the network never says 100% background
-    const { weight, big } = focusOnSubject(P, w, h);
+    const netP = P.slice(), netK = K.slice();
+    shapes = points.map((p) => ({ ...shapeOf(p, w, h), score: p.score })).filter((s) => {      // a hand or a pattern can look like a face: both networks have to agree
+      let a = 0, k = 0; for (let y = 0; y < s.h; y++) for (let x = 0; x < s.w; x++) if (s.inside[y * s.w + x]) { a++; k += F[(s.y + y) * w + s.x + x]; }
+      if (a && k <= 0.3 * a && s.score > 5) friends.push(s);
+      return k > 0.3 * a;
+    });
+    // People out of focus are background to the network. Friends behind the
+    // main person should at least not disappear in the dark.
+    friends = friends.filter((f) => shapes.some((s) => f.size > 0.3 * s.size));
+    const { weight, big } = focusOnSubject(P, w, h, shapes);
     hasPerson = big > 0.004 * n;
     if (hasPerson) {
       for (let i = 0; i < n; i++) { P[i] *= weight[i]; F[i] *= weight[i]; H[i] *= weight[i]; K[i] *= mix(0.3, 1, weight[i]); }
+      // Cloth or background? Then it is about surfaces. Skin or not? Then colour says more.
+      const some = blur(bg.map((x) => 1 - x), w, h, 0.02 * long, 2), dress = blur(cloth, w, h, 0.02 * long, 2).map((x, i) => ramp(0.45, 0.75, x / (some[i] + 0.02)));
+      const one = agree(P, L, A, B, w, h); P = P.map((x, i) => mix(x, one[i], dress[i]));
       const p = settle(P, w, h), k = settle(K, w, h);
-      P = p.mask; K = k.mask;
+      P = P.map((x, i) => mix(p.mask[i], x, dress[i])); K = k.mask;
+      // Inside a face whose points are known, colour has no say: the far cheek may
+      // look just like the wall behind it. Unless it is a grey face on a poster.
+      for (const s of shapes) {
+        const red = []; for (let y = 0; y < s.h; y++) for (let x = 0; x < s.w; x++) if (s.inside[y * s.w + x] > 0.5) { const i = (s.y + y) * w + s.x + x; red.push(A[i] / Math.max(L[i], 0.05)); }
+        const living = ramp(0.002, 0.014, red.sort((a, b) => a - b)[red.length >> 1] || 0);
+        const inside = blur(s.inside, s.w, s.h, Math.max(1, 0.03 * s.size), 2); s.net = new Float32Array(s.w * s.h * 2); s.sure = inside.map((x) => living * ramp(0.45, 0.85, x));
+        for (let y = 0; y < s.h; y++) for (let x = 0; x < s.w; x++) {
+          const q = y * s.w + x, i = (s.y + y) * w + s.x + x; s.net[q * 2] = netP[i] * weight[i]; s.net[q * 2 + 1] = (netK[i] - H[i]) * weight[i];
+          P[i] = Math.max(P[i], s.sure[q] * s.net[q * 2]); K[i] = Math.max(K[i], s.sure[q] * s.net[q * 2 + 1]);
+        }
+      }
       let a = 0, d = 0; for (let i = 0; i < n; i++) { const f = P[i] * (F[i] + 0.05); a += f; d += f * p.doubt[i]; }     // mostly: is the face certain?
       doubt = d / a;
-      const bare = P.map((x, i) => ramp(0.2, 0.5, x) * (1 - H[i]) * (1 - ramp(0.5, 0.9, cloth[i])));
+      const bare = P.map((x, i) => ramp(0.2, 0.5, x) * (1 - H[i]) * (1 - Math.max(dress[i], ramp(0.5, 0.9, cloth[i]))));
       unsure = bare.map((x, i) => x * Math.max(p.doubt[i], k.doubt[i])); outline = bare.map((x, i) => x * Math.max(p.doubt[i], k.doubt[i] * ramp(0.10, 0.30, p.maybe[i])));
     }
-    else { P = new Float32Array(n); K = new Float32Array(n); F = new Float32Array(n); H = new Float32Array(n); }
+    else { P = new Float32Array(n); K = new Float32Array(n); F = new Float32Array(n); H = new Float32Array(n); shapes = []; }
   }
   if (aim && P[clamp(Math.floor(aim.y * h), 0, h - 1) * w + clamp(Math.floor(aim.x * w), 0, w - 1)] < 0.5) {
     tapped = growFrom(aim, L, A, B, w, h);
@@ -466,12 +544,13 @@ export function analyse(rgba, w, h, seg, aim = null) {
 
   // Skin that can be trusted for measuring: confident, not clipped, not in deep
   // shadow. The face if there is one, otherwise whatever skin is in view.
-  const faceArea = sum(F) / n, skinArea = sum(K) / n, sel = new Float32Array(n);
+  const faceArea = sum(F) / n, skinArea = sum(K) / n, sel = new Float32Array(n), plain = new Float32Array(n).fill(1);
+  for (const s of shapes) for (let y = 0; y < s.h; y++) for (let x = 0; x < s.w; x++) { const i = (s.y + y) * w + s.x + x; plain[i] = Math.min(plain[i], 1 - s.features[y * s.w + x]); }      // no eyes, brows, lips
   let skin = null;
   for (const from of hasPerson ? [F, K] : []) {
     let a = 0, c = 1e-9;
     for (let i = 0; i < n; i++) {
-      const k = from[i]; sel[i] = L[i] < 0.97 ? k * ramp(0.35, 0.65, k) : 0;
+      const k = from[i]; sel[i] = L[i] < 0.97 ? k * ramp(0.35, 0.65, k) * plain[i] : 0;
       if (k > 0.2) { c += k; a += k * k; }
     }
     const trust = ramp(0.0002, 0.0012, sum(sel) / n) * ramp(0.35, 0.70, a / c);      // a dim face is found bit by bit, not all at once
@@ -489,10 +568,10 @@ export function analyse(rgba, w, h, seg, aim = null) {
   // In those doubtful areas, whatever mostly has the colour of this person's skin
   // is skin. Decided per area, not per pixel, so that it is lit in one piece.
   if (skin && unsure) {
-    const like = new Float32Array(n), sure = new Float32Array(n);
+    const like = new Float32Array(n), sure = new Float32Array(n), close = Math.min(0.065, 0.5 * Math.hypot(skin.u, skin.v));      // pale skin is not far from white cloth
     for (let i = 0; i < n; i++) {
       const du = A[i] / Math.max(L[i], 0.05) - skin.u, dv = B[i] / Math.max(L[i], 0.05) - skin.v, k = unsure[i] * ramp(0.12, 0.28, L[i]);
-      sure[i] = k; like[i] = k * Math.exp(-(du * du + dv * dv) / (2 * 0.065 ** 2));
+      sure[i] = k; like[i] = k * Math.exp(-(du * du + dv * dv) / (2 * close ** 2));
     }
     const num = blur(like, w, h, 0.022 * long, 2), den = blur(sure, w, h, 0.022 * long, 2);
     for (let i = 0; i < n; i++) { const k = unsure[i] * ramp(0.30, 0.60, num[i] / (den[i] + 0.02)); K[i] = Math.max(K[i], k); P[i] = Math.max(P[i], k); }
@@ -503,6 +582,12 @@ export function analyse(rgba, w, h, seg, aim = null) {
   if (outline && doubt < 0.4) {
     const near = blur(outline, w, h, 0.06 * long, 2), most = 0.75 * (1 - ramp(0.2, 0.4, doubt));
     for (let i = 0; i < n; i++) P[i] *= 1 - most * ramp(0.12, 0.45, near[i]) * (1 - F[i]);
+  }
+  // Black on black: what belongs to whom is guesswork, and holes in a black sleeve
+  // would show as blots once its haze is gone. Dark places share one opinion.
+  if (seg && hasPerson) {
+    const dark = L.map((x, i) => (1 - ramp(0.24, 0.36, x)) * (1 - K[i])), num = blur(dark.map((x, i) => x * P[i]), w, h, 0.022 * long, 2), den = blur(dark, w, h, 0.022 * long, 2);
+    for (let i = 0; i < n; i++) if (dark[i] > 0) P[i] = mix(P[i], num[i] / (den[i] + 1e-6), 0.9 * dark[i]);
   }
   const BG = new Float32Array(n), Y = new Float32Array(n);
   for (let i = 0; i < n; i++) { BG[i] = 1 - P[i]; Y[i] = cube(L[i]); }
@@ -516,17 +601,20 @@ export function analyse(rgba, w, h, seg, aim = null) {
     const near = blur(L, w, h, Math.max(2, 0.012 * long), 2), core = blur(P, w, h, Math.max(2, 0.012 * long), 2);
     let d = 0, k = 0;
     for (let i = 0; i < n; i++) if (core[i] > 0.97) { d += Math.abs(L[i] - near[i]) / (near[i] + 0.05); k++; }
-    const blank = k ? 1 - ramp(0.014, 0.026, d / k) : 0, black = skin ? 1 - ramp(0.13, 0.22, skin.L) : 1 - ramp(0.10, 0.18, pL[1]);
+    const blank = k ? 1 - ramp(0.014, 0.026, d / k) : 0, black = skin ? 1 - ramp(0.12, 0.17, skin.L) : 1 - ramp(0.10, 0.18, pL[1]);
     silhouette = Math.max(blank * ramp(0.08, 0.24, bgL[2] - pL[1]) * (1 - ramp(0.27, 0.36, pL[1])), black);
   }
   const allL = percentiles(L, null, [0.01, 0.05, 0.25, 0.5, 0.75, 0.95, 0.99]);
 
   // Colour of the light, from everything that is not skin: once for the room,
   // once for the subject (mostly clothes), where the flash will replace it.
+  // In daylight the flash only fills in and the scene stays visible; in a room or
+  // at night it is the main light, and the background falls away.
+  const golden = place ? place.golden : 0, open = place ? golden + place.day : 0.5;
   const wBack = new Float32Array(n), wSubj = new Float32Array(n), sky = findSky(L, A, B, P, w, h);
   let tb = 0, ts = 0;
   for (let i = 0; i < n; i++) {
-    const k = L[i] > 0.985 ? 0 : (1 - K[i]) * (1 - 0.8 * H[i]) * (sky && sky.blue && sky.mask[i] ? 0.06 : 1);
+    const k = L[i] > 0.985 ? 0 : (1 - K[i]) * (1 - 0.8 * H[i]) * (sky && sky.mask[i] ? 1 - 0.94 * (sky.blue ? 1 : open) : 1);
     wBack[i] = k * BG[i]; wSubj[i] = k * P[i]; tb += wBack[i]; ts += wSubj[i];
   }
   // A black and white photo has no colour to correct.
@@ -541,7 +629,7 @@ export function analyse(rgba, w, h, seg, aim = null) {
   }
   cast.u *= colour; cast.v *= colour;
   if (castS !== cast) { castS.u *= colour; castS.v *= colour; }
-  const lamps = findLamps(L, r, P, w, h);
+  const lamps = findLamps(L, r, P, w, h, sky && open > 0.5 ? percentiles(L, sky.mask, [0.8])[0] : 0);
 
   // Illumination on the subject: skin lightness spread over the whole person.
   // `fine` follows the light across a face, `wide` is the average around it.
@@ -562,13 +650,13 @@ export function analyse(rgba, w, h, seg, aim = null) {
   let faces = [];
   if (skin) {
     const bare = skin.on === K;
-    faces = readFaces(L, A, B, skin.on, (r) => field(Math.max(2, 0.2 * r * long)), w, h, castS); delete skin.on;
-    const share = (f) => f.area * (1.05 - f.deep), all = faces.reduce((s, f) => s + share(f), 0);
-    skin.deep = faces.reduce((s, f) => s + share(f) * f.deep, 0) / Math.max(all, 1e-6) * (bare ? 0.5 : 1);      // the signs were learnt from faces
+    faces = readFaces(L, A, B, skin.on, (r) => field(Math.max(2, 0.2 * r * long)), w, h, castS, bare ? [] : shapes); delete skin.on;
+    const share = (f) => f.area * (1.05 - f.deep), all = faces.reduce((s, f) => s + share(f), 0), average = (key) => faces.reduce((s, f) => s + share(f) * f[key], 0) / Math.max(all, 1e-6);
+    skin.deep = average('deep') * (bare ? 0.5 : 1); skin.fair = bare ? 0.4 : average('fair');      // the signs were learnt from faces
     if (faces.length > 1 && !bare) {
       const k = new Float32Array(n); for (const f of faces) for (const i of f.at) k[i] = 1.05 - f.deep;
       skin.L = percentiles(L, k, [0.5])[0]; base = Math.log(cube(skin.L));
-      for (const f of faces) { f.own = Math.log(cube(f.L)) - base; f.less = faceLift(skin.L, skin.deep) - faceLift(f.L, f.deep); }
+      for (const f of faces) { f.own = Math.log(cube(f.L)) - base; f.less = faceLift(skin.L, skin) - faceLift(f.L, f); }
     } else faces.length = Math.min(faces.length, 1);
   }
 
@@ -597,6 +685,11 @@ export function analyse(rgba, w, h, seg, aim = null) {
   let bottom = 0;
   if (hasPerson) for (let y = h - 1; y >= 0; y--) { let s = 0; for (let x = 0; x < w; x++) s += P[y * w + x]; if (s > 0.02 * w) { bottom = (y + 1) / h; break; } }
   const sw = Math.max(8, Math.round(w / 4)), sh = Math.max(8, Math.round(h / 4));
+  // White walls, clouds, snow: bright and without a colour. They stay bright when
+  // the rest gets darker; grey is not a colour anyone wants a wall to have.
+  const bright = new Float32Array(n), plainly = new Float32Array(n);
+  for (let i = 0; i < n; i++) if (L[i] > 0.6) { bright[i] = BG[i] * ramp(0.62, 0.80, L[i]); plainly[i] = bright[i] * (1 - ramp(0.045, 0.11, Math.hypot(A[i] / L[i] - 0.6 * cast.u, B[i] / L[i] - 0.6 * cast.v))); }
+  const [lb, lq] = [bright, plainly].map((m) => shrink(blur(m, w, h, 0.012 * long, 2), w, h, sw, sh)), pale = lq.map((x, i) => x / (lb[i] + 0.01));
   for (let i = 0; i < n; i++) halo[i] = 0.12 * ramp(0, 0.6, halo[i]) * (1 - ramp(0.55, 0.8, behind[i] / Math.max(1 - halo[i], 0.05)));   // the sky is out of reach
   let far = null;
   if (sky) {      // measured against the background only, so that it reaches right up to the person
@@ -613,10 +706,15 @@ export function analyse(rgba, w, h, seg, aim = null) {
       const s = Math.sqrt(f.area), dx = ((x + 0.5) * w / sw - f.x) / (1.1 * s), dy = ((y + 0.5) * h / sh - f.y) / (3.5 * s), k = Math.exp(-0.5 * (dx * dx + dy * dy));
       less += k * f.less; own += k * f.own; near += k;
     }
+    let friend = 0;
+    for (const f of friends) {
+      const dx = Math.abs(((x + 0.5) * w / sw - f.x - f.w / 2) / f.size), dy = ((y + 0.5) * h / sh - f.y - f.h / 2) / f.size;
+      friend = Math.max(friend, 1 - ramp(0.7, 1.5, Math.hypot(dx, 0.8 * dy)), (1 - ramp(0.8, 1.8, dx)) * ramp(0.1, 0.8, dy) * (1 - ramp(2.5, 5, dy)));
+    }
     light[i * 4] = clamp(lf[i] - base - own / near, -1.2, 1.2);    // light falling here compared with the face
     persons[i * 2] = less / near; persons[i * 2 + 1] = own / near;
     light[i * 4 + 1] = lw[i];                                      // ln(brightness) of skin around here
-    light[i * 4 + 2] = Math.max(lh[i], floor) * (far ? 1 - far[i] : 1);
+    light[i * 4 + 2] = Math.max(Math.max(lh[i], floor) * (far ? 1 - far[i] : 1), friend) - (far ? open * ramp(0.3, 1, far[i]) * (1 - friend) : 0);      // within reach of the flash, or below 0: sky
     light[i * 4 + 3] = lp[i];                                      // falls off toward the edge of the body
   }
 
@@ -625,7 +723,7 @@ export function analyse(rgba, w, h, seg, aim = null) {
   // warmth (grey, violet, greenish), note what is missing so that the flash can
   // make up for it. Richer skin is left alone, and so are pale highlights.
   const tint = new Uint8Array(sw * sh * 4).fill(128), vague = unsure && shrink(blur(unsure, w, h, 0.012 * long, 2), w, h, sw, sh);
-  for (let i = 0; i < sw * sh; i++) tint[i * 4 + 2] = vague ? clamp(vague[i], 0, 1) * 255 : 0;      // where the outline is not to be trusted
+  for (let i = 0; i < sw * sh; i++) { tint[i * 4 + 2] = vague ? clamp(vague[i], 0, 1) * 255 : 0; tint[i * 4 + 3] = pale[i] * 255; }      // where the outline is not to be trusted
   if (skin) {
     const U = new Float32Array(n), V = new Float32Array(n), k = new Float32Array(n), rad = clamp(size * 0.16, 0.008, 0.05) * long, ex = Math.cos(SKIN_HUE), ey = Math.sin(SKIN_HUE);
     for (let i = 0; i < n; i++) if (kw[i]) { k[i] = kw[i] * ramp(0.10, 0.24, L[i]) * (1 - ramp(0.93, 0.99, L[i])); U[i] = k[i] * A[i] / Math.max(L[i], 0.05); V[i] = k[i] * B[i] / Math.max(L[i], 0.05); }
@@ -646,14 +744,32 @@ export function analyse(rgba, w, h, seg, aim = null) {
     marks[i * 4 + 2] = clamp(Math.round(128 + 60 * persons[i * 2]), 0, 255); marks[i * 4 + 3] = clamp(Math.round(128 + 60 * persons[i * 2 + 1]), 0, 255);
   }
 
+  // Where the points of a face are known, the light on it can be put right bit by
+  // bit: what is missing (ln brightness), how far that is to be believed, the lips,
+  // and where the flash would leave a shine.
+  let face = null;
+  if (shapes.length) {
+    face = new Uint8Array(n * 4); for (let i = 0; i < n; i++) face[i * 4] = 128;
+    const all = Float32Array.from(Y, (y) => Math.log(Math.max(y, 1e-3)));
+    for (const s of shapes) {
+      const r = Math.max(1, 0.045 * s.size), inside = blur(s.inside, s.w, s.h, r, 2), lips = blur(s.lips, s.w, s.h, Math.max(1, 0.012 * s.size), 1);
+      const lit = s.size > 14 ? relightFace(s, all, K, w) : null, G = lit && blur(lit.G, s.w, s.h, r, 2), front = blur(s.D.filter((_, i) => i % 3 === 2), s.w, s.h, r, 1);
+      for (let y = 0; y < s.h; y++) for (let x = 0; x < s.w; x++) {
+        const q = y * s.w + x, i = ((s.y + y) * w + s.x + x) * 4, sure = G ? ramp(0.05, 0.75, inside[q]) * 255 : 0;
+        if (sure > face[i + 1]) { face[i] = clamp(Math.round(128 + 127 * G[q] / Math.max(inside[q], 0.05)), 0, 255); face[i + 1] = sure; face[i + 3] = 255 * ramp(0.80, 0.97, front[q] / Math.max(inside[q], 0.05)); }
+        face[i + 2] = Math.max(face[i + 2], 255 * Math.min(1, lips[q]));
+      }
+    }
+  }
+
   // Mask functions for the renderer. Skin and hair share one: +1 skin, -1 hair.
   let person = null, skinMap = null;
   if (hasPerson) {
     const G = guide(r, g, b, w, h, Math.max(2, Math.round(long * 0.0065)));
     const reach = Math.max(2, 2 * Math.round(long * 0.012)), sharp = (m) => vote(m, unsure, L, A, B, w, h, reach), body = sharp(P);
     if (tapped) for (let i = 0; i < n; i++) if (tapped[i] > 0.01) body[i] = P[i];      // soft on purpose
-    person = half(guidedCoefficients(G, body, 2e-4, unsure));
-    skinMap = half(guidedCoefficients(G, sharp(K.map((x, i) => x - H[i])), 4e-4, unsure));
+    person = half(mend(guidedCoefficients(G, body, 2e-4, unsure), shapes, 0, r, g, b, w));
+    skinMap = half(mend(guidedCoefficients(G, sharp(K.map((x, i) => x - H[i])), 4e-4, unsure), shapes, 1, r, g, b, w));
   }
 
   // Plain patches of skin, where the noise can be measured at full resolution.
@@ -667,30 +783,32 @@ export function analyse(rgba, w, h, seg, aim = null) {
 
   // A thin sample of the photo, so plan() can predict its histogram:
   // lightness, person, brightness against nearby skin, illumination, nearness,
-  // less light for this person, skin (+) or hair (-), hair that has a colour.
+  // less light for this person, skin (+) or hair (-), hair and its colour, white walls.
   const probe = new Float32Array(Math.ceil(w / 3) * Math.ceil(h / 3) * PROBE);
   let k = 0;
   for (let y = 0; y < h; y += 3) for (let x = 0; x < w; x += 3, k += PROBE) {
     const i = y * w + x, j = (Math.min(sh - 1, (y * sh / h) | 0) * sw + Math.min(sw - 1, (x * sw / w) | 0)) * 4;
     probe[k] = L[i]; probe[k + 1] = P[i]; probe[k + 2] = Y[i] / Math.exp(light[j + 1]); probe[k + 3] = light[j]; probe[k + 4] = light[j + 2]; probe[k + 5] = persons[j / 2];
-    probe[k + 6] = K[i] - H[i]; probe[k + 7] = Math.max(H[i] - K[i], 0) * ramp(0.07, 0.17, C[i] / Math.max(L[i], 0.05));
+    probe[k + 6] = K[i] - H[i]; probe[k + 7] = Math.max(H[i] - K[i], 0); probe[k + 8] = A[i] / Math.max(L[i], 0.05); probe[k + 9] = B[i] / Math.max(L[i], 0.05); probe[k + 10] = pale[j / 4]; probe[k + 11] = clamp(light[j + 1] - base - persons[j / 2 + 1], -1.2, 1.2);
   }
-  return { w, h, hasPerson, faces: faces.map((f) => ({ L: f.L, deep: f.deep, score: f.score, less: f.less, area: f.area / n })), doubt, silhouette, hasSky: !!sky && sky.blue, skin, faceArea, skinArea, size, base, bgL, pL, allL, cast, castS, colour,
-    person, skinMap, light, lightW: sw, lightH: sh, marks, tint, shape, relief, dome: mid, ...outdoors(L, A, B, BG, sky), probe, spots };
+  return { w, h, hasPerson, faces: faces.map((f) => ({ L: f.L, deep: f.deep, fair: f.fair, score: f.score, less: f.less, area: f.area / n })), doubt, silhouette, place, open, golden, skin, faceArea, skinArea, size, base, bgL, pL, allL, cast, castS, colour,
+    person, skinMap, face, light, lightW: sw, lightH: sh, marks, tint, shape, relief, dome: mid, probe, spots };
 }
 
 // ── turning a scene and a look into uniforms ───────────────────────────────
 
-// Lightness (OKLab) a face ends up at for the lightness it had. From the
-// before/after pairs and from 269 finished photos: dark faces gain a lot, bright
-// ones nothing, and nobody is pushed to one common brightness.
+// Lightness (OKLab) a face ends up at for the lightness it had, for fair, tan and
+// deep skin. From the before/after pairs and from 269 finished photos: dark faces
+// gain a lot, bright ones nothing, and nobody is pushed to one common brightness.
 const FACE_FROM = [0, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 1];
-const FACE_TO = [0.30, 0.48, 0.565, 0.60, 0.632, 0.672, 0.722, 0.79, 0.96];
-const DEEP_TO = [0.24, 0.38, 0.465, 0.51, 0.555, 0.62, 0.705, 0.79, 0.96];       // the same for deep skin
-// Brightness of the background, for what it was: in rooms and at night, and outdoors.
+const FAIR_TO = [0.31, 0.49, 0.58, 0.63, 0.672, 0.708, 0.745, 0.79, 0.96];
+const FACE_TO = [0.30, 0.47, 0.55, 0.59, 0.625, 0.665, 0.715, 0.785, 0.96];
+const DEEP_TO = [0.22, 0.345, 0.415, 0.46, 0.52, 0.60, 0.70, 0.79, 0.96];
+// Brightness of the background, for what it was: in rooms and at night, outdoors, and for the Night look.
 const BACK_FROM = [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1];
 const BACK_IN = [0, 0.10, 0.15, 0.185, 0.23, 0.29, 0.375, 0.485, 0.615, 0.75, 0.90];
-const BACK_OUT = [0, 0.10, 0.19, 0.265, 0.345, 0.43, 0.515, 0.60, 0.69, 0.80, 0.94];
+const BACK_OUT = [0, 0.10, 0.185, 0.262, 0.342, 0.428, 0.515, 0.605, 0.703, 0.81, 0.94];
+const BACK_BLACK = [0, 0.05, 0.09, 0.12, 0.15, 0.19, 0.25, 0.34, 0.46, 0.61, 0.82];      // a hard flash in the dark: hardly anything is left
 // Chroma of healthy skin at each lightness: richest in the middle, less in
 // bright light, less in the deepest tones.
 const TONE_L = [0.2, 0.35, 0.46, 0.53, 0.6, 0.66, 0.72, 0.8, 0.9], TONE_C = [0.055, 0.082, 0.096, 0.102, 0.101, 0.097, 0.089, 0.072, 0.046];
@@ -699,10 +817,10 @@ function table(x, xs, ys) {
   let i = 1; while (i < xs.length - 1 && x > xs[i]) i++;
   return mix(ys[i - 1], ys[i], clamp((x - xs[i - 1]) / (xs[i] - xs[i - 1]), 0, 1));
 }
-const lightTo = (L, deep) => Math.max(mix(table(L, FACE_FROM, FACE_TO), table(L, FACE_FROM, DEEP_TO), deep), L - 0.03);
+const lightTo = (L, { deep, fair }) => Math.max(mix(mix(table(L, FACE_FROM, FACE_TO), table(L, FACE_FROM, FAIR_TO), fair), table(L, FACE_FROM, DEEP_TO), deep), L - 0.03);
 
 // Extra light, in logit units, for a face of lightness L.
-const faceLift = (L, deep) => logit(cube(lightTo(L, deep))) - logit(cube(L));
+const faceLift = (L, who) => logit(cube(lightTo(L, who))) - logit(cube(L));
 
 // The part of a deviation d that gets corrected: little of what is normal
 // between people (up to `slack`), most of what goes beyond.
@@ -711,11 +829,11 @@ const pull = (d, slack, inside, beyond) => { const near = clamp(d, -slack, slack
 // What the renderer's tone curve makes of a lightness, and the reverse.
 const curve = (x, k) => (x < 0.5 ? 0.5 * (x / 0.5) ** k : 1 - 0.5 * ((1 - x) / 0.5) ** k);
 const uncurve = (y, k) => (y < 0.5 ? 0.5 * (y / 0.5) ** (1 / k) : 1 - 0.5 * ((1 - Math.min(y, 0.98)) / 0.5) ** (1 / k));
-const unclip = (y) => (y < 0.70 ? y : Math.min(0.70 - 0.18 * Math.log(Math.max(1 - (y - 0.70) / 0.18, 0.02)), y + 0.04));      // skin highlights are rolled off: allow for it, within reason
+const unclip = (y) => (y < 0.73 ? y : Math.min(0.73 - 0.19 * Math.log(Math.max(1 - (y - 0.73) / 0.19, 0.02)), y + 0.04));      // skin highlights are rolled off: allow for it, within reason
 
 // Everything a look does scales with its strength, so half strength is half the
 // flash and half the darkening (blending with the original would add haze).
-const SCALED = ['evLook', 'flash', 'flat', 'round', 'form', 'shine', 'drop', 'wb', 'smooth', 'clean', 'contrast', 'punch', 'blacks',
+const SCALED = ['evLook', 'flash', 'flat', 'round', 'form', 'mould', 'shine', 'drop', 'wb', 'smooth', 'clean', 'contrast', 'punch', 'blacks',
   'vib', 'deep', 'clarity', 'sharp', 'glow', 'grain'];
 const RELIEF = 0.15;                          // usual height of cheekbones and hollows, as brightness
 const USUAL = 0.8;                            // the tables above describe the edit at its default strength
@@ -724,20 +842,22 @@ export function plan(scene, look) {
   const P = { ...look };
   for (const key of SCALED) P[key] *= P.strength;
   const { hasPerson, skin, bgL, pL, allL, cast, castS } = scene;
-  const u = { ...P };
+  const u = { ...P }, deep = skin ? skin.deep : 0;
 
   // Colour of the light. The flash is neutral, so the more of the light on the
   // person comes from it, the less of the colour of the room is left on them.
   // Behind them the correction is softer, and lamps and sunsets stay warm.
   let su = castS.u, sv = castS.v;
   if (skin) { const [du, dv] = skinError(skin.u - su, skin.v - sv, skin.L), k = 0.6 * scene.colour; su += du * k; sv += dv * k; }
-  const keep = cast.v > 0 ? P.keepWarm : P.keepCool, expect = skin ? Math.max(faceLift(skin.L, skin.deep), 0) * P.flash / USUAL : 0;
+  const keep = mix(cast.v > 0 ? P.keepWarm : P.keepCool, 0.7, scene.golden), expect = skin ? Math.max(faceLift(skin.L, skin), 0) * P.flash / USUAL : 0;
   const share = Math.min(1, P.wb / (0.85 * USUAL) * (1 - (sv > 0 ? 0.6 : 0.4) * Math.exp(-0.9 * expect)) * 0.92);
   u.wbS = castGains(su * share, sv * share);
   // Shadows carry less of a strong cast than the lit parts: removing all of it would turn them blue.
-  const far = Math.hypot(su, sv) * share, much = ramp(0.03, 0.09, far) / Math.max(far, 1e-4);
-  u.castDir = [su * share * much, sv * share * much];
-  u.wbB = castGains(cast.u * P.wb * 0.85, cast.v * P.wb * (1 - keep));
+  const far = Math.hypot(su, sv) * share;
+  u.castDir = [su * share / Math.max(far, 1e-4), sv * share / Math.max(far, 1e-4), ramp(0.03, 0.09, far) ** 2 + 0.12 * ramp(0.008, 0.03, far)];
+  u.wbB = castGains(cast.u * P.wb * 0.85 * (1 - 0.5 * scene.golden), cast.v * P.wb * (1 - keep));
+  const dusk = Math.max(scene.golden, P.dusk);
+  u.keepSky = dusk;      // the colours of an evening sky are what the photo is about
   u.tinted = Math.min(1, P.wb / (0.85 * USUAL)) * 0.85 * scene.colour;
   const [a1, b1, k1] = skin ? balance(skin.u, skin.v, u.wbS) : [0, 0, 1];
 
@@ -748,37 +868,49 @@ export function plan(scene, look) {
   u.dome = [hasPerson ? 1.5 * P.round * lit : 0, scene.dome];
   let lift = 0, given = 1;
   if (hasPerson) {
-    const aim = (L, deep) => logit(cube(uncurve(unclip(lightTo(L, deep)), k))) - logit(cube(L * k1)) - 0.2 * u.round;
-    const blind = Math.min(aim(clamp(pL[1] * 1.25, 0.2, 0.7), 0), 1.2);      // no skin to go by
-    const need = skin ? mix(blind, aim(skin.L, skin.deep), skin.trust) : blind;
+    const aim = (L, who) => logit(cube(uncurve(unclip(lightTo(L, who)), k))) - logit(cube(L * k1)) - 0.2 * u.round;
+    const blind = Math.min(aim(clamp(pL[1] * 1.25, 0.2, 0.7), { deep: 0, fair: 0.4 }), 1.2);      // no skin to go by
+    const need = skin ? mix(blind, aim(skin.L, skin), skin.trust) : blind;
     // If something on the person is already bright (a white top on a dark-skinned
     // person in good light), the exposure was right: do not wash the skin out.
-    const room = logit(0.80) - logit(cube(pL[2]));
-    lift = need > 0 ? Math.min(need, Math.max(room, 0.35 * need)) : need;
+    // Unless the face is in deep shade.
+    const room = logit(mix(0.80, 0.70, deep)) - logit(cube(pL[2]));
+    lift = need > 0 ? Math.min(need, Math.max(room, (skin ? 0.85 - 0.5 * ramp(0.18, 0.36, skin.L) : 0.35) * need)) : need;
     given = need > 0 ? lift / need : 1;
   }
-  u.lift = lift * lit / USUAL;
-  u.deepSkin = skin ? skin.deep : 0;
+  u.lift = (lift + P.punchy) * lit / USUAL;
+  u.deepSkin = deep;
   u.less = given * lit / USUAL;
   // Harsh light is evened out, dull light gets more shape: the light on every
-  // face comes closer to what a flash next to the lens does.
-  u.flat = (1 - clamp((0.17 / Math.max(scene.shape, 0.02)) ** 0.58, 0.5, 1.8)) * P.flat / USUAL;
-  u.form = hasPerson ? (clamp((RELIEF / Math.max(scene.relief, 0.02)) ** 0.57, 0.8, 2.3) - 1) * P.form / USUAL : 0;
+  // face comes closer to what a flash next to the lens does. Deep skin lives off
+  // its shine: it keeps more of the contrast it has.
+  const more = 1 + 0.6 * deep;
+  u.flat = (1 - clamp((0.17 * more / Math.max(scene.shape, 0.02)) ** 0.58, 0.5, 1.8)) * P.flat / USUAL;
+  // A flash reaches the chest as well as the face: the more of the light comes from
+  // it, the less is left of the shade the body was in. And what was brighter than
+  // the face, like a hand near a lamp, comes down to it.
+  u.even = [0.5 * (1 - Math.exp(-Math.max(u.lift, 0))), 0.55 * Math.min(1, lit / USUAL)];
+  u.form = hasPerson ? (clamp((RELIEF * more / Math.max(scene.relief, 0.02)) ** 0.57, 0.8, 2.3) - 1) * P.form / USUAL : 0;
+  u.mould = scene.face ? 1.3 * P.mould * lit * (1 - 0.35 * deep) : 0;
   u.shine = P.shine * (1 - scene.silhouette);
   u.spill = P.spill * Math.min(1, P.flash) * (1 - scene.silhouette);      // no flash, no light on the walls
   u.denoise = 0.85 * ramp(0.2, 1.8, u.lift);      // lifting a dark face lifts its noise too
 
   // Background: under-exposed so the subject stands out. If it is not clear
   // where the person ends, a dark room would swallow them.
-  const back = mix(table(bgL[2], BACK_FROM, BACK_IN), table(bgL[2], BACK_FROM, BACK_OUT), scene.open);
+  const back = mix(mix(table(bgL[2], BACK_FROM, BACK_IN), table(bgL[2], BACK_FROM, BACK_OUT), scene.open), table(bgL[2], BACK_FROM, BACK_BLACK), P.black);
   u.drop = hasPerson ? P.drop / USUAL * Math.max(logit(cube(bgL[2])) - logit(cube(uncurve(back, k))), 0) * (1 - 0.7 * scene.silhouette) * (1 - 0.75 * ramp(0.14, 0.30, scene.doubt)) : 0;
+
+  u.hold = 0.75 * (1 - 0.7 * dusk) * (1 - P.black);
+  u.lamps = 0.9 - 0.35 * P.black;
+  u.dusk = (0.8 * dusk * Math.min(u.drop, 1.6) + 0.7 * P.dusk) * P.deep;      // an under-exposed evening sky is richer, not grey
 
   // Skin colour: same hue family for everyone, saturation pulled to a healthy level.
   let hue = 0, sat = 1, toneL = 0.68, skinC = 0.085, skinH = 0.81;
   if (skin) {
     toneL = Math.cbrt(expit(logit(cube(skin.L * k1)) + u.lift));
     const h1 = Math.atan2(b1, a1), c1 = Math.hypot(a1, b1) * toneL, r = Math.log(table(toneL, TONE_L, TONE_C) * mix(0.82, 1.18, P.tan) / Math.max(c1, 0.02));
-    hue = -clamp(pull(h1 - table(toneL, TONE_L, TONE_H) - 0.05 * (P.tan - 0.5), 0.06, 0.45, 0.9), -0.35, 0.35) * P.strength;
+    hue = -clamp(pull(h1 - table(toneL, TONE_L, TONE_H) + 0.03 * deep - 0.05 * (P.tan - 0.5), 0.06, 0.45, 0.9), -0.35, 0.35) * P.strength;
     skinH = h1 + hue;
     sat = clamp(Math.exp(pull(r, 0.10, r < 0 ? 0.4 : 0.75, r < 0 ? 0.9 : 0.80) * P.strength), 0.5, 1.6);
     skinC = c1 * sat / Math.max(1 - 2.6 * (toneL - 0.64) ** 2 - 6 * Math.max(toneL - 0.72, 0) ** 2, 0.3);
@@ -793,7 +925,9 @@ export function plan(scene, look) {
   const under = Math.exp(-u.drop), full = Math.exp(u.lift);
   for (let k = 0; k < probe.length; k += PROBE) {
     const y = clamp(cube(probe[k]), 1e-5, 0.9999), m = probe[k + 1];
-    const s = mix(Math.log(mix(under, Math.max(full, under), u.spill * probe[k + 4])), subjectShift(u, probe[k], probe[k + 2], probe[k + 3], probe[k + 5], probe[k + 6], probe[k + 7]), m) + u.ev;
+    let rich = 0; if (probe[k + 7] > 0.01) { const [a, b] = balance(probe[k + 8], probe[k + 9], u.wbS); rich = probe[k + 7] * ramp(0.07, 0.17, Math.hypot(a, b)) * ramp(0.08, 0.18, probe[k]); }
+    const back = Math.log(mix(under, Math.max(full, under), u.spill * Math.max(probe[k + 4], 0)));
+    const s = mix(back * (back < 0 ? 1 - u.hold * probe[k + 10] * ramp(0.68, 0.94, probe[k]) : 1), subjectShift(u, probe[k], probe[k + 2], probe[k + 3], probe[k + 5], probe[k + 6], rich, probe[k + 11]), m) + u.ev;
     const bin = clamp(Math.floor(Math.cbrt(expit(logit(y) + s)) * 256), 0, 255);
     bins[bin]++; total++;
     if (m > 0.7) { binsS[bin]++; totalS++; }
@@ -806,8 +940,8 @@ export function plan(scene, look) {
   const veil = (from, to) => clamp(cube(from) - cube(uncurve(to, k)), 0, 0.03) * P.punch / USUAL;
   u.veil = [veil(lo, mix(0.085, 0.13, scene.open)) + P.blacks, Math.min(veil(loS, 0.15), Math.max(cube(least) - cube(uncurve(0.08, k)), 0)) + P.blacks];
   if (skin) {      // the face should still end up as bright as planned
-    const y = expit(logit(cube(skin.L * k1)) + u.lift), more = (logit(y + u.veil[1]) - logit(y)) * Math.min(1, P.flash);
-    u.lift += more;
+    const y = expit(logit(cube(skin.L * k1)) + u.lift);
+    u.lift += (logit(y + u.veil[1]) - logit(y)) * Math.min(1, P.flash);
   }
   // The person carries the whites; the background is meant to stay darker.
   u.white = 1 - clamp(0.955 - hi, 0, 0.12) * P.punch * (hasPerson ? 0.3 : 1);
@@ -818,12 +952,13 @@ export function plan(scene, look) {
 
 // Extra light for a subject pixel, in logit units; the renderer does the same.
 // rho = brightness relative to the skin around it, shade = light here compared
-// with the face, part = skin (+) or hair (-), rich = hair that has a colour.
-export function subjectShift(u, L, rho, shade, less, part, rich = 0) {
-  const skin = Math.max(part, 0), hair = Math.max(-part, 0), x = u.lift - u.less * less - u.flat * shade * (u.flat < 0 ? skin : 1);
+// with the face, part = skin (+) or hair (-), rich = hair that has a colour,
+// area = like shade, but for this whole part of the body.
+export function subjectShift(u, L, rho, shade, less, part, rich = 0, area = 0) {
+  const skin = Math.max(part, 0), hair = Math.max(-part, 0), x = u.lift - u.less * less - u.flat * (shade - area) * (u.flat < 0 ? skin : 1) - area * (area < 0 ? u.even[0] : u.even[1] * mix(0.4, 1, skin));
   if (x <= 0) return x;
   const r = Math.log(Math.max(rho, 1e-4)), dark = ramp(-2.9, -0.35, r);
   const cloth = (0.10 + 0.78 * dark) * (1 - 0.65 * ramp(0.60, 0.85, L)) * (1 - 0.45 * u.deepSkin * ramp(0, 1.2, r));
-  const black = (0.12 + 0.60 * dark) * (1 - ramp(0.24, 0.44, L)), brown = mix(0.95, 0.20, ramp(0.15, 0.50, L));
+  const black = (0.12 + 0.60 * dark) * (1 - 0.6 * ramp(0.24, 0.72, L)), brown = mix(0.95, 0.20, ramp(0.15, 0.50, L));
   return x * mix(cloth * (1 - hair) + black * (hair - rich) + brown * rich, 1, skin);
 }

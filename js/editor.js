@@ -147,7 +147,8 @@ export class EditorView {
       this.select(first);
       for (const it of added) {
         if (it.preview) this.keep(it);
-        if (!it.turn) it.ready = this.queue = this.queue.then(() => (it.turn ? it.ready : this.read(it)));      // unless opened meanwhile
+        // Unless it has been opened meanwhile. (Not "ready" here: readAgain() makes that one wait for this queue.)
+        if (!it.turn) it.ready = this.queue = this.queue.then(() => (it.turn ? it.reading : this.read(it)));
       }
     }
   }

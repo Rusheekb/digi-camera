@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "start": "node server.mjs",
-    "test": "node tests/scene.mjs && node tests/smoke.mjs && node tests/robust.mjs"
+    "test": "node tests/scene.mjs && node tests/render.mjs && node tests/smoke.mjs && node tests/robust.mjs"
   },
   "devDependencies": {
     "playwright": "^1.50.0"

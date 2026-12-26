@@ -56,7 +56,7 @@ export class Engine {
     this.source = null;      // the picture in srcTex, so that a view knows if it is still its own
     this.targets = {};
     this.maps = {};
-    for (const name of ['person', 'skinMap', 'light', 'marks', 'tint']) this.maps[name] = this.texture();
+    for (const name of ['person', 'skinMap', 'light', 'marks', 'tint', 'face']) this.maps[name] = this.texture();
     this.scene = null;
     gl.disable(gl.BLEND);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -137,10 +137,12 @@ export class Engine {
     if (scene.hasPerson) { put('person', scene.person, scene.w, scene.h); put('skinMap', scene.skinMap, scene.w, scene.h); }
     else { put('person', none, 1, 1); put('skinMap', none, 1, 1); }
     put('light', scene.light, scene.lightW, scene.lightH);
-    for (const name of ['marks', 'tint']) {
+    const bytes = (name, data, w, h) => {
       gl.bindTexture(gl.TEXTURE_2D, this.maps[name]);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, scene.lightW, scene.lightH, 0, gl.RGBA, gl.UNSIGNED_BYTE, scene[name]);
-    }
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+    };
+    bytes('marks', scene.marks, scene.lightW, scene.lightH); bytes('tint', scene.tint, scene.lightW, scene.lightH);
+    if (scene.face) bytes('face', scene.face, scene.w, scene.h); else bytes('face', new Uint8Array(4), 1, 1);
     this.scene = scene;
   }
 
@@ -239,14 +241,14 @@ export class Engine {
       this.bind(p, 'uPerson', 1, this.maps.person);
       this.bind(p, 'uSkinMap', 2, this.maps.skinMap);
       this.bind(p, 'uLight', 3, this.maps.light);
-      this.bind(p, 'uMarks', 6, this.maps.marks); this.bind(p, 'uTint', 7, this.maps.tint);
+      this.bind(p, 'uMarks', 6, this.maps.marks); this.bind(p, 'uTint', 7, this.maps.tint); this.bind(p, 'uFace', 8, this.maps.face);
       this.set(p, common); this.set(p, values);
     };
 
     // 1. crop + clean-up
     const prep = this.target('prep', w, h, true), radius = Math.min(Math.max(face * 0.055, 0.0035), 0.012) * long;
     pass(T.prep, prep, w, h, {
-      uSmooth: V.smooth, uDenoise: V.denoise, uClean: V.clean, uRadius: radius, uNoise: this.noise,
+      uSmooth: V.smooth, uDenoise: V.denoise, uClean: V.clean, uRadius: radius, uWide: 0.016 * long, uNoise: this.noise,
       uTapLod: Math.log2(Math.max(1, radius / 5 * this.srcLong * Math.max(crop.w * S.w, crop.h * S.h) / Math.max(S.w, S.h) / long)),
     });
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -254,7 +256,7 @@ export class Engine {
     gl.generateMipmap(gl.TEXTURE_2D);
 
     const light = {
-      uWbS: V.wbS, uWbB: V.wbB, uTinted: V.tinted, uDeepSkin: V.deepSkin, uLift: V.lift, uLess: V.less, uFlat: V.flat, uRound: V.round, uDome: V.dome, uForm: V.form, uSheen: V.shine, uDrop: V.drop, uSpill: V.spill, uEv: V.ev,
+      uWbS: V.wbS, uWbB: V.wbB, uTinted: V.tinted, uDeepSkin: V.deepSkin, uLift: V.lift, uLess: V.less, uFlat: V.flat, uEven: V.even, uBase: S.base, uRound: V.round, uDome: V.dome, uForm: V.form, uMould: V.mould, uSheen: V.shine, uDrop: V.drop, uHold: V.hold, uLamps: V.lamps, uSpill: V.spill, uEv: V.ev,
     };
 
     // 2. glow (soft look only)
@@ -276,9 +278,9 @@ export class Engine {
     this.bind(T.grade, 'uImg', 4, prep.tex);
     this.bind(T.grade, 'uGlowTex', 5, glow.tex);
     this.set(T.grade, {
-      uNoise: this.noise.map((x) => x * 0.5), uScale: scale, uDetailLod: Math.log2(Math.max(1, 14 * scale)), uBase: S.base, uSeed: P.seed || 0, uStrength: view.original ? -1 : P.strength,
+      uNoise: this.noise.map((x) => x * 0.5), uScale: scale, uDetailLod: Math.log2(Math.max(1, 14 * scale)), uSeed: P.seed || 0, uStrength: view.original ? -1 : P.strength,
       uSharp: V.sharp * 2, uClarity: V.clarity, uGlow: V.glow, uContrast: V.contrast, uVeil: V.veil, uWhite: [V.white, V.whiteS],
-      uCastDir: V.castDir, uSkinHue: V.skinHue, uSkinH: V.skinH, uSkinSat: V.skinSat, uSkinC: V.skinC, uSat: V.sat, uVib: V.vib, uDeep: V.deep, uWarm: V.warm, uGrain: V.grain,
+      uCastDir: V.castDir, uSkinHue: V.skinHue, uSkinH: V.skinH, uSkinSat: V.skinSat, uSkinC: V.skinC, uSat: V.sat, uVib: V.vib, uDeep: V.deep, uDusk: V.dusk, uKeepSky: V.keepSky, uWarm: V.warm, uGrain: V.grain,
     });
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     return !gl.isContextLost();

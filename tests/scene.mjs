@@ -24,11 +24,13 @@ function photo({ skin = [190, 140, 115], cloth = [240, 240, 240], hair = [30, 25
     px[i * 4 + 3] = 255;
     data[i * CLASSES + k] = 255 * sure; if (k) data[i * CLASSES] = 255 * (1 - sure);
   }
-  return [px, W, H, { w: W, h: H, data }];
+  return [px, W, H, { w: W, h: H, data, box: { x: 0, y: 0, w: 1, h: 1 } }];
 }
 
-function check(name, args, aim) {
-  const scene = analyse(...args, aim);
+const PLACES = { indoors: { indoors: 1, night: 0, golden: 0, day: 0 }, night: { indoors: 0, night: 1, golden: 0, day: 0 }, golden: { indoors: 0, night: 0, golden: 1, day: 0 }, day: { indoors: 0, night: 0, golden: 0, day: 1 } };
+
+function check(name, [px, w, h, seg], { aim = null, place = null } = {}) {
+  const scene = analyse(px, w, h, { seg, aim, place });
   for (const key of ['light', 'marks', 'tint', 'probe', 'person', 'skinMap']) {
     for (const v of scene[key] || []) assert.ok(Number.isFinite(v), `${name}: ${key} holds ${v}`);
   }
@@ -50,14 +52,14 @@ check('all black', photo({ skin: [0, 0, 0], cloth: [0, 0, 0], hair: [0, 0, 0], b
 check('all white', photo({ skin: [255, 255, 255], cloth: [255, 255, 255], hair: [255, 255, 255], back: [255, 255, 255], noise: 0 }));
 check('grey', photo({ skin: [150, 150, 150], cloth: [90, 90, 90], hair: [20, 20, 20], back: [120, 120, 120], noise: 0 }));
 check('nobody', photo({ people: 0 }));
-check('nobody, tapped', photo({ people: 0 }), { x: 0.5, y: 0.5 });
+check('nobody, tapped', photo({ people: 0 }), { aim: { x: 0.5, y: 0.5 } });
 check('three people', photo({ people: 3 }));
 check('deep skin', photo({ skin: [92, 60, 46] }));
 check('orange light', photo({ skin: [230, 120, 40], cloth: [235, 160, 70], back: [120, 60, 15] }));
 check('blue light', photo({ skin: [90, 90, 170], cloth: [130, 150, 240], back: [30, 40, 120] }));
 for (let i = 0; i < 60; i++) {
   const c = () => [rnd() * 255, rnd() * 255, rnd() * 255];
-  check(`random ${i}`, photo({ skin: c(), cloth: c(), hair: c(), back: c(), noise: rnd() * 60, black: rnd() < 0.3 ? 0.2 : 0, people: Math.floor(rnd() * 4), sure: 0.3 + 0.7 * rnd() }));
+  check(`random ${i}`, photo({ skin: c(), cloth: c(), hair: c(), back: c(), noise: rnd() * 60, black: rnd() < 0.3 ? 0.2 : 0, people: Math.floor(rnd() * 4), sure: 0.3 + 0.7 * rnd() }), { place: Object.values(PLACES)[i % 5] });
 }
 
 // A face the network is less and less sure of must not change brightness in a jump.
@@ -67,4 +69,22 @@ for (let sure = 0.30; sure <= 0.80; sure += 0.02) {
   if (last !== null) step = Math.max(step, Math.abs(lift - last)); last = lift;
 }
 assert.ok(step < 0.5, `the light jumps by ${step.toFixed(2)} when a face is found`);
+
+// The flash lights a person, it does not change who they are: the deeper the
+// skin, the deeper it stays, and a well-lit face is left as it is.
+const lightness = (rgb) => { const [r, g, b] = rgb.map((v) => (v / 255) ** 2.2); return Math.cbrt(0.21 * r + 0.68 * g + 0.11 * b); };
+const after = (skin, more = {}) => { state = 3; const s = check('skin', photo({ skin, noise: 14, ...more })); return { s, L: plan(s, lookParams('g7x')).toneL }; };
+const TONES = [[74, 47, 36], [120, 80, 60], [176, 128, 102], [222, 178, 152]].map((c) => ({ from: lightness(c), ...after(c) }));
+for (let i = 1; i < TONES.length; i++) assert.ok(TONES[i].L > TONES[i - 1].L + 0.02, `skin tones move together: ${TONES.map((t) => t.L.toFixed(2))}`);
+for (const deep of [0, 0.5, 1]) {
+  const { s } = after([110, 74, 56]), L = 0.52; s.skin.deep = deep; s.skin.fair = 0; s.skin.L = L;
+  const gain = plan(s, lookParams('g7x')).toneL - L;
+  assert.ok(gain > -0.03 && gain < [0.13, 0.09, 0.05][deep * 2], `depth ${deep}: a face of ${L} gains ${gain.toFixed(3)}`);
+}
+
+// The background falls away in a room, stays visible outdoors, and nearly
+// disappears in the Night look; and it never gets brighter.
+const drop = (place, look = 'g7x') => { state = 5; return plan(check(`background ${place}`, photo({ back: [150, 150, 160], cloth: [120, 40, 60] }), { place: PLACES[place] }), lookParams(look)).drop; };
+assert.ok(drop('indoors') > drop('day') + 0.2 && drop('day') > 0.1, `background indoors ${drop('indoors').toFixed(2)}, outdoors ${drop('day').toFixed(2)}`);
+assert.ok(drop('night', 'night') > drop('night') + 0.5, 'the Night look should be darker');
 console.log('scene test passed');
