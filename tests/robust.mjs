@@ -272,6 +272,15 @@ test('a worker that does not load is tried again', async () => {
   await ctx.close();
 });
 
+test('a worker that hangs while it loads holds up neither the viewfinder nor a photo', async () => {
+  let n = 0;
+  const { page, ctx } = await app.open({ before: (page, ctx) => ctx.route('**/js/worker.js', (route) => (n++ ? route.continue() : null)) });
+  await camera(page); await page.click('#camShutter'); await shots(page, 1);
+  assert.ok(await brightness(page) > 5, 'the photo is not black');
+  await page.waitForFunction(() => window.digi.reader.state === 'ready', null, { timeout: 40000 });      // given up and started again
+  await ctx.close();
+});
+
 test('quick taps are read once, with the last one', async () => {
   const { page, ctx } = await app.open({ path: '#convert' });
   await page.setInputFiles('#edFile', [await sample(page)]);

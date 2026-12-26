@@ -6,6 +6,7 @@ const EDGE = 1024;       // enough detail for a second look at small people
 const LIVE_EDGE = 256;
 const TRIES = 3;         // a worker that fails to start this often will not start at all
 const PAUSES = [5000, 15000, 45000, 120000];      // after a failed download, until the next try
+const SILENCE = 15000;   // ms after which a worker that has not reported is given up: a connection can hang without an error
 
 export class Reader {
   constructor() {
@@ -17,6 +18,7 @@ export class Reader {
     this.onchange = null;
     this.onready = null;
     this.worker = null;
+    this.up = null;          // resolves to whether the worker runs
     this.tries = 0;
     this.missed = 0;         // how often it has failed and is tried again by itself
     this.timer = 0;
@@ -26,23 +28,25 @@ export class Reader {
   start() {
     if (this.worker || this.tries >= TRIES) return;
     this.tries++;
-    let worker;
+    let worker, up;
     try { worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' }); } catch { return; }
+    const lost = (why) => {      // it did not load, ran out of memory, or the browser is too old for module workers
+      clearTimeout(late); up(false); worker.terminate();
+      if (this.worker !== worker) return;
+      this.worker = null; this.state = 'failed';
+      const calls = [...this.calls.values()]; this.calls.clear();
+      for (const c of calls) c.reject(new Error(why || 'worker failed'));
+    };
+    const late = setTimeout(() => lost('worker does not answer'), SILENCE);
+    this.up = new Promise((done) => { up = done; });
     worker.onmessage = ({ data }) => {
-      this.tries = 0;
+      clearTimeout(late); up(true); this.tries = 0;
       if ('progress' in data) { this.progress = data.progress; if (!data.kept) this.moved = performance.now(); this.onchange?.(); return; }
       const call = this.calls.get(data.id);
       this.calls.delete(data.id);
       if (data.error) call?.reject(new Error(data.error)); else call?.resolve(data.scene);
     };
-    worker.onerror = (e) => {      // it did not load, ran out of memory, or the browser is too old for module workers
-      e.preventDefault?.();
-      worker.terminate();
-      if (this.worker !== worker) return;
-      this.worker = null; this.state = 'failed';
-      const calls = [...this.calls.values()]; this.calls.clear();
-      for (const c of calls) c.reject(new Error(e.message || 'worker failed'));
-    };
+    worker.onerror = (e) => { e.preventDefault?.(); lost(e.message); };
     this.worker = worker;
   }
 
@@ -95,14 +99,14 @@ export class Reader {
    */
   async read(src, sw, sh, { live = false, aim = null } = {}) {
     if (!this.worker) this.load();
-    if (this.worker) {
+    if (this.worker && await Promise.race([this.up, sleep(1500).then(() => false)])) {
       const c = toCanvas(src, sw, sh, live ? LIVE_EDGE : EDGE, { reads: true });
       const { data } = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height);
       const { width: w, height: h } = c;
       try { return await this.call({ type: 'read', rgba: data.buffer, w, h, live, aim }, [data.buffer]); }
       catch (e) { if (this.worker) throw e; }
     }
-    const { analyse } = await import('./scene.js'), c = toCanvas(src, sw, sh, 320, { reads: true });      // no worker: here, without people
+    const { analyse } = await import('./scene.js'), c = toCanvas(src, sw, sh, 320, { reads: true });      // no worker, or not yet: here, without people
     return analyse(c.getContext('2d').getImageData(0, 0, c.width, c.height).data, c.width, c.height, { aim });
   }
 }

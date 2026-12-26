@@ -32,3 +32,5 @@ onmessage = async ({ data }) => {
     postMessage({ id, ok: true, scene }, move);
   } catch (e) { postMessage({ id, error: String(e?.message || e) }); }
 };
+
+postMessage({ progress: 0, kept: true });      // it runs: see start() in reader.js
