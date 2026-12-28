@@ -124,7 +124,7 @@ Reading a photo happens in a background thread. [`js/segment.js`](../js/segment.
 | Small, pale highlights | They go where the face points at the camera, and to bumps that already shine. The brightest places on the skin, and only those, get less colour than the skin around them: a pale patch in the shade looks grey. On arms and shoulders they are weaker, on deep skin stronger | `shine` |
 | Black hair and clothes stay black | The darker something is compared with the skin next to it, the less light it gets. Brown, red and blonde hair gets more, blonde hair in the shade as well | `subjectShift`, `takes`, `blond` |
 | Flash fades with distance | Things next to the person and at the bottom of the frame keep some of the light. Lamps and candles keep their brightness | `spill`, `findLamps` |
-| The sky must not be darkened like a wall | A day sky gets a little deeper, an evening sky richer. A burnt-out sky stays white. Where a sky slowly gets darker toward the corners it is followed to the end, so that it has no visible border. A person who is only an outline against it stays one | `findSky`, `airy`, `dusk`, `silhouette` |
+| The sky must not be darkened like a wall | A clear day sky gets a deeper and richer blue. In one with clouds only what is really blue gets that: clouds and haze stay as bright and as white as they were, or the sky would look like bad weather. An evening sky gets richer. A burnt-out sky stays white. Where a sky slowly gets darker toward the corners it is followed to the end, so that it has no visible border. A person who is only an outline against it stays one | `findSky`, `learnSky`, `clear`, `airy`, `dusk`, `silhouette` |
 
 **Colour**
 
@@ -170,7 +170,7 @@ This edit is much stronger than the first one, and wrong more often: a network t
 - **Skin half way between the two colours**, but never much richer than in the first edit, and never orange. Pale skin in good light stays pale. Shoulders, arms, chest and legs end a little darker and richer than the face. In the pictures of the apps that is what looks tanned, and it lets the face stand out.
 - **Clean black and white**: white clothes lose a colour cast, black ones what little colour they have.
 - **Hair with colour**: dark hair loses the grey veil that extra light puts on it, but keeps what is brown in it. In the pictures of the apps, black hair is never a neutral black but a very dark, warm brown, and pale blonde hair is richer than in the photo. Hair that has enough colour gets no more: it would turn orange.
-- **Depth**: behind people in good light it gets darker where the second edit is darker. Skies stay. A place that is bright all over steps back a little. Behind people in the dark it stays about as bright as it was: that is what the apps do, and it was one of the clearest differences to them. `Night` and the slider for the background still darken it.
+- **Depth**: behind people in good light it gets darker where the second edit is darker. Skies stay as in the first edit, but the network knows better where there is sky, also between palm leaves, and the first edit goes by that from then on. A place that is bright all over steps back a little. Behind people in the dark it stays about as bright as it was: that is what the apps do, and it was one of the clearest differences to them. `Night` and the slider for the background still darken it.
 - **What lies behind somebody stays behind**: the gap between an arm and the body stays dark, and the line that a light from behind draws around skin goes.
 
 All of this is smoothed inside each area and never across an outline, so a mistake of the network leaves no mark.
@@ -196,7 +196,7 @@ Compared with what the real apps made of the same photos (up to 63 photos). The 
 | Face | 15.3 | 13.6 | 7.2 | 6.4 | **6.3** |
 | Other skin | 14.2 | 12.6 | 7.5 | 6.3 | **6.3** |
 | Clothes | 10.2 | 10.1 | 6.2 | 5.5 | **5.5** |
-| Background | 12.1 | 10.6 | 7.6 | 7.4 | **7.5** |
+| Background | 12.1 | 10.6 | 7.6 | 7.4 | **7.4** |
 | Skin, colour only | 2.4 | 2.9 | 1.5 | 1.3 | **1.3** |
 | Distribution of light and dark | 8.3 | 9.2 | 6.6 | 6.4 | **6.1** |
 | Hair | 5.5 | 7.1 | 5.2 | 4.3 | **4.1** |
@@ -227,6 +227,8 @@ The snapshots of rounds 6 and 7 come from a public collection of everyday photos
 
 **Next to the real apps** digi still usually comes second. In the last sitting its picture was put before the app's on 4 of 10 photos with decent light, and on none of the 8 with people in the dark or against the sun. The reasons given there are nearly always these: the whole face lit evenly, with no trace of the old light; sharp eyes, lashes and lips; small wet highlights exactly on cheekbones and shoulders; no pale line around an arm. From the pictures, the apps redraw people with an image model. That can invent what the photo does not show: the shape of a muscle, single shiny strands of hair, an eye that was in the dark. digi changes the light of the pixels that are there, on the phone. On average, brightness, colour, contrast and gloss of skin are now the same as in the pictures of the apps. What is missing is the invented part.
 
+Skies were changed after that sitting: the judge had called the sky duller than the app's on 2 of the 18 photos. Pale parts of a day sky had become darker (by 5 of 100) and a third more colourful than in the photo, so that thin clouds looked grey-blue. Now both stay about the same, as they do in the pictures of the apps, and the blue parts get deeper.
+
 The comparison is also harder for digi than real use is. The photos before the edit come from posts that show both versions, so they are small, recompressed screenshots, with faces of 36 to 180 pixels. The apps had the original. In a dark photo of that kind there is little left of an eye.
 
 Each has its own weakness. On a scale from 0 to 3, the judge of the last sitting gave the apps 0.9 for orange and digi 0.7, but digi 1.3 for looking artificial and the apps 0.7.
@@ -242,7 +244,6 @@ Each has its own weakness. On a scale from 0 to 3, the judge of the last sitting
 - Photos that are already bright and clean change only a little. That is on purpose, but it is less of a transformation than people may expect.
 - What is blurry stays blurry. On small photos of people in the dark, eyes and lips look soft once they are lit.
 - Clothes in the dark can lose their colour: a brown shirt may turn nearly black. White clothes that look strongly yellow in the photo can stay cream.
-- A daylight sky with thin clouds can get duller than it was.
 
 ## Skin of every depth
 

@@ -1,7 +1,7 @@
 // Feeds the photo analysis difficult input and checks that every number it
 // hands to the renderer is a sensible one. Needs no browser: node tests/scene.mjs
 import assert from 'node:assert/strict';
-import { analyse, plan, CLASSES } from '../js/scene.js';
+import { analyse, learnSky, plan, CLASSES } from '../js/scene.js';
 import { LOOKS, BASE, TOOLS, lookParams } from '../js/looks.js';
 import { signsOf } from '../js/faces.js';
 
@@ -116,6 +116,14 @@ for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
 }
 const { light: map, lightW } = check('dark corners', [corners, W, H, view], { place: PLACES.day }), top = Array.from({ length: lightW }, (_, x) => map[(2 * lightW + x) * 4 + 2]);
 assert.ok(Math.max(...top) < -0.5, `the top of the sky, from corner to corner: ${top.filter((_, x) => x % 8 === 0).map((v) => v.toFixed(1))}`);
+
+// The second look knows better what is sky: the first edit goes by it, on the left (sky after all) and on the right (a white wall). Once is enough.
+{
+  const one = check('sky, once more', [corners, W, H, view], { place: PLACES.day }), { lightW: sw, lightH: sh } = one, wall = one.light.slice(); for (let i = 2; i < wall.length; i += 4) wall[i] = ((i >> 2) % sw) < sw / 2 ? -0.9 : 0;
+  const told = learnSky(one, { ...one, light: wall, open: 0.9, blueSky: 0.8, cleanSky: 0.3 }), sides = [[], []]; one.light.forEach((z, i) => { if (i % 4 === 2) sides[((i >> 2) % sw) < sw / 2 ? 0 : 1].push(z); });
+  assert.ok(told && Math.max(...sides[0]) < -0.89 && Math.min(...sides[1]) > -0.001 && one.blueSky === 0.8, `sky on the left only: ${sides.map((s) => `${Math.min(...s).toFixed(2)} to ${Math.max(...s).toFixed(2)}`).join(', ')}`);
+  assert.ok(one.probe[4] === one.light[2] && !learnSky(one, { ...one, light: wall }) && !learnSky({ ...one, taught: false }, null), 'once is enough, and nothing without a second look');
+}
 
 // The network flickers on the coat of someone out of focus at the front. Where it
 // has to be guessed what is lit, the light runs out slowly instead of tearing.

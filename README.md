@@ -77,7 +77,7 @@ Needs [Playwright](https://playwright.dev) (`npm install`, then `npx playwright 
 
 - `scene`: how photos are read and what is planned for them, without a browser
 - `light`: the second look: no marks on walls, teeth stay white, eyes stay clear, pale skin stays pale, no haze around a phone in front of the sky, faces shine in the right places, without a browser
-- `render`: pictures whose result is known in advance: no change at strength 0, no steps in skies, no blots, no dark dots, a soft shine stays soft, a red dress stays red, a piece of wall that was taken for hair gets no border
+- `render`: pictures whose result is known in advance: no change at strength 0, no steps in skies, white clouds in a blue sky, no blots, no dark dots, a soft shine stays soft, a red dress stays red, a piece of wall that was taken for hair gets no border
 - `smoke`: the whole app with a fake camera: take photos, convert some, save. Screenshots land in `tests/out/`
 - `robust`: what goes wrong on real phones: lost connection, full storage, a camera that is taken away, half an update
 

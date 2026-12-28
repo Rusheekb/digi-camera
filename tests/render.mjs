@@ -88,6 +88,24 @@ try {
   });
   assert.ok(steps.most < 1.6, `the sky should move by ${steps.mean.toFixed(2)} at a time, but moves by ${steps.most.toFixed(2)} at once`);
 
+  // By day a blue sky gets a richer blue, and the clouds in it stay white and bright: otherwise it looks like bad weather.
+  // On the right no way leads from the top edge into the sky (leaves). The second look knows better: it gets the same edit.
+  const sunny = await page.evaluate(async () => {
+    const body = (u, v) => person(u, v) || (v > 0.4 && Math.abs(u - 0.5) < 0.2 ? 4 : 0), cloud = (v) => Math.min(Math.max((0.045 - Math.abs(v - 0.19)) / 0.03, (0.045 - Math.abs(v - 0.35)) / 0.03, 0), 1), res = [];
+    for (const again of [false, true]) {
+      const r = await shoot((u, v) => { const c = body(u, v); return c === 3 ? [200, 150, 125] : c ? [70, 74, 88] : v > 0.75 ? [150, 140, 120] : v < 0.1 && u > 0.3 ? [30, 44, 26] : [120, 165, 225].map((x, i) => x + ([180, 205, 240][i] - x) * cloud(v)); }, body, 'g7x', {}, { place: { indoors: 0, night: 0, golden: 0, day: 1 }, again });
+      const at = (d, x0, x1, y0, y1) => { const s = { light: 0, much: 0 }; let n = 0; for (let y = Math.round(y0 * r.h); y < y1 * r.h; y++) for (let x = Math.round(x0 * r.w); x < x1 * r.w; x++, n++) { const c = colour(d, y * r.w + x); s.light += c.light; s.much += c.much; } return [100 * s.light / n, 100 * s.much / n]; };
+      const both = (...box) => [at(r.before, ...box), at(r.after, ...box)]; res.push({ again, blue: both(0.03, 0.17, 0.26, 0.28), cloud: both(0.03, 0.17, 0.18, 0.20), right: both(0.83, 0.97, 0.26, 0.28) });
+    }
+    return res;
+  });
+  const say = (o) => ['blue', 'cloud', 'right'].map((k) => `${k} ${o[k].map((c) => c.map((x) => x.toFixed(1)).join('/')).join(' > ')}`).join(', ');
+  for (const o of sunny) {
+    assert.ok(o.blue[1][1] / o.blue[1][0] > 1.08 * o.blue[0][1] / o.blue[0][0], `a blue sky gets richer (lightness/colour): ${say(o)}`);
+    assert.ok(o.cloud[1][0] > o.cloud[0][0] - 2 && o.cloud[1][1] < (o.again ? 1.1 : 1.25) * o.cloud[0][1], `clouds stay white (lightness/colour): ${say(o)}`);
+  }
+  assert.ok(Math.hypot(...sunny[1].blue[1].map((x, i) => x - sunny[1].right[1][i])) < 1.5, `the sky behind leaves is the same sky (lightness/colour): ${say(sunny[1])}`);
+
   // Haze that only gets darker towards the ground has no border: nothing gets brighter on the way down.
   const haze = await page.evaluate(async () => {
     const r = await shoot((u, v) => { const c = person(u, v); return c === 3 ? [200, 150, 125] : c ? [60, 60, 70] : [200, 204, 210].map((x) => x * (1 - 0.86 * v)); }, person, 'g7x', {}, { place: { indoors: 0, night: 0, golden: 0, day: 1 } });

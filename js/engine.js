@@ -2,7 +2,7 @@
 // from it with drawImage, so preview and full-resolution export share one
 // code path (and one GL context, which matters on phones).
 import { VS, FS_PREP, FS_BLUR, FS_GLOW, FS_GRADE, FS_RELIGHT } from './shaders.js';
-import { plan } from './scene.js';
+import { plan, learnSky } from './scene.js';
 import { relight } from './relight.js';
 import { toCanvas } from './util.js';
 
@@ -185,9 +185,10 @@ export class Engine {
     if (scene.second === undefined) scene.second = helper.second(src, w, h, scene);
     this.relight ||= this.begin(FS_RELIGHT);
     const second = scene.second = await scene.second;      // null: nobody there. undefined: not to be had at the moment
+    const news = learnSky(scene, second);
     if (this.lost) return false;
     const k = Math.min(1, CALM_EDGE / Math.max(w, h)), sw = Math.max(8, Math.round(w * k)), sh = Math.max(8, Math.round(h * k)), long = Math.max(sw, sh);
-    if (this.source !== src || this.scene !== scene) { const s = Math.max(w, h) > 2 * CALM_EDGE ? toCanvas(src, w, h, 2 * CALM_EDGE) : src; this.setSource(s, s === src ? w : s.width, s === src ? h : s.height, scene); }
+    if (this.source !== src || this.scene !== scene) { const s = Math.max(w, h) > 2 * CALM_EDGE ? toCanvas(src, w, h, 2 * CALM_EDGE) : src; this.setSource(s, s === src ? w : s.width, s === src ? h : s.height, scene); } else if (news) this.setScene(scene);
     const small = (view) => (this.render(P, sw, sh, { small: true, ...view }) ? this.pixels(this.targets.small).buffer : null), job = { w: sw, h: sh, of: `${scene.id} ${sw} ${sh}`, amount: Math.min(P.strength / 0.8, 1) * Math.min(P.flash, 1), rear: (1 - P.black) * Math.min(Math.max(2 - P.drop, 0) / 0.9, 1) };
     job.first = small({ clean: !!second }); let drop = 0;
     if (second) { this.relight ||= this.begin(FS_RELIGHT); this.setScene(second); job.second = small({ second: true }); drop = this.plan2.drop; job.parts = small({ second: true, parts: true }); job.span = second.span * long; job.dusk = second.dusk; job.maps = { facing: second.facing, glints: second.glints, brows: second.brows, traits: second.traits, lack: second.lack, w: second.w, h: second.h }; this.setScene(scene); }
@@ -357,7 +358,7 @@ export class Engine {
     this.set(p, {
       uNoise: this.noise.map((x) => x * 0.5), uScale: scale, uDetailLod: Math.log2(Math.max(1, 14 * scale)), uSeed: P.seed || 0, uStrength: view.original ? -1 : P.strength,
       uSharp: V.sharp * 2, uClarity: V.clarity, uGlow: V.glow, uContrast: V.contrast, uVeil: V.veil, uWhite: [V.white, V.whiteS],
-      uCastDir: V.castDir, uSkinHue: V.skinHue, uSkinH: V.skinH, uSkinSat: V.skinSat, uSkinC: V.skinC, uPeak: V.peak, uSat: V.sat, uVib: V.vib, uDeep: V.deep, uDusk: V.dusk, uMellow: V.mellow, uKeepSky: V.keepSky, uWarm: V.warm, uGrain: V.grain,
+      uCastDir: V.castDir, uSkinHue: V.skinHue, uSkinH: V.skinH, uSkinSat: V.skinSat, uSkinC: V.skinC, uPeak: V.peak, uSat: V.sat, uVib: V.vib, uDeep: V.deep, uDusk: V.dusk, uMellow: V.mellow, uKeepSky: V.keepSky, uClear: V.clear, uWarm: V.warm, uGrain: V.grain,
       uLater: view.clean || people ? 1 : 0, uAlpha: small ? 1 : 0, uCalmed: 0, uShine: 0, uReach: 0,
     });
     if (second) {

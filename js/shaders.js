@@ -233,7 +233,7 @@ uniform vec2 uPx, uNoise;
 uniform float uScale, uDetailLod, uStrength, uContrast;
 uniform vec2 uWhite;             // white point: background, person
 uniform vec3 uCastDir;           // where a colour cast on the person came from, and how strong it was
-uniform float uSkinHue, uSkinH, uSkinSat, uSkinC, uFair, uPeak, uSat, uVib, uDeep, uDusk, uMellow, uKeepSky, uWarm;
+uniform float uSkinHue, uSkinH, uSkinSat, uSkinC, uFair, uPeak, uSat, uVib, uDeep, uDusk, uMellow, uKeepSky, uClear, uWarm;
 #define MASK(q) maskAt(uPerson, q, textureLod(uSrc, q, uGuideLod).rgb)
 
 // Average brightness nearby, for local contrast. Leaves out whatever is much
@@ -326,6 +326,7 @@ void main(){
   float person = tight(maskAt(uPerson, s, guide)), skin = px.a, hair = max(-maskAt(uSkinMap, s, guide), 0.0)*person;
   Spot at = spotAt(s); at.marks.r *= 1.0-person;
   float lamp = at.marks.r, sky = max(-at.map.z, 0.0)*(1.0-person);
+  float day = smoothstep(0.1, 0.6, sky)*(1.0-uKeepSky);      // a sky by day
 
   // --- detail, measured before the light changes
   float l0 = dot(px.rgb, LUMA);
@@ -348,6 +349,7 @@ void main(){
   float Ld = max(L0 + uSharp*mix(mix(CRISPER.x, CRISPER.y, person), mix(CRISPER.z, CRISPER.w, max(at.face.a, at.face.b)), max(skin, max(at.face.a, at.face.b)))*fine + uClarity*mix(mix(1.0, 0.45, min(uDrop, 1.0))*(1.0 - 0.8*min(sky, 1.0)), mix(1.0, 0.5, skin), person)*mid*(1.0 - 0.8*smoothstep(0.04, 0.13, abs(mid))), 0.0);   // texture, not outlines: no halos. Clouds stay soft
   float form = clamp(3.0*log(L0) + 2.2*log((wide+0.01)/(l0+0.01)) - uBase - at.marks.a - at.map.x, -0.9, 0.9);
   float rich = hair*max(smoothstep(0.07, 0.17, length(lab.yz)/max(L0, 0.05))*smoothstep(0.08, 0.18, L0), at.blond*smoothstep(0.03, 0.12, L0));      // the colour of black is noise
+  at.map.z *= mix(1.0, 0.95/max(uAiry, 0.1), day*smoothstep(0.70, 0.82, bare.x)*(1.0 - smoothstep(0.07, 0.12, grey)));      // clouds keep their light: only the blue between them gets darker
   float L = relight(Ld, person, skin, hair, rich, at, form, max(mid, 0.0));
   // On the outline of a person every pixel is a mixture of both sides (with a second look, outlined() sees to that at the end). The mask
   // is a linear function of colour there, so its slope tells what each side
@@ -432,19 +434,21 @@ void main(){
   h += green*0.12*uDeep;                                       // grass and leaves: deeper, less yellow
   h -= back*(1.0-person)*smoothstep(1.15, 1.50, h)*(1.0 - smoothstep(1.55, 1.85, h))*mix(0.20, 0.75, uKeepSky*max(sky, 0.5))*smoothstep(0.03, 0.08, cs)*(1.0 - smoothstep(0.66, 0.90, L))*(h - 1.15);      // a gold that gets darker turns orange, not mustard. Leaves stay green, and so does the sea
   h += 0.15*uKeepSky*sky*band(h, 4.0, 0.35);                             // an evening sky is blue, not turquoise
-  L *= 1.0 - uDeep*(green*0.55 + blue*0.70)*min(C, 0.16);
+  // By day only what is really blue gets a richer blue. Clouds and haze stay pale, or the sky would look like bad weather.
+  float pure = C/max(L, 0.05), cloud = day*(1.0 - smoothstep(0.07, 0.13, pure))*smoothstep(0.52, 0.72, bare.x);
+  L *= 1.0 - uDeep*(green*0.55 + blue*0.70*mix(1.0, mix(0.3, 1.3, uClear), day)*(1.0-cloud))*min(C, 0.16);
   C *= 1.0 - uDeep*green*0.12;
-  C *= 1.0 + 0.80*blue*(1.0-person)*min(uDrop, 1.6)*uDeep*smoothstep(0.006, 0.025, C)*(1.0 - smoothstep(0.08, 0.18, C));   // an under-exposed sky goes navy, not grey
+  C *= 1.0 + 0.80*blue*(1.0-person)*min(uDrop, 1.6)*uDeep*smoothstep(0.006, 0.025, C)*(1.0 - mix(smoothstep(0.08, 0.18, C), smoothstep(0.22, 0.32, pure), day))*(1.0-cloud);      // an under-exposed sky goes navy, not grey
   C *= 1.0 + uDusk*sky*smoothstep(0.004, 0.020, C)*(1.0 - smoothstep(0.10, 0.22, C/max(L, 0.05)));      // ... and so does an evening sky
-  C *= 1.0 + 0.15*min(uDrop, 1.6)*(1.0-person)*(1.0 - lamp)*(1.0 - smoothstep(0.10, 0.25, C/max(L, 0.05)));      // darker walls look greyer than they are
-  C *= 1.0 + uVib*back*(1.0 - smoothstep(0.02, 0.20, C));
+  C *= 1.0 + 0.15*min(uDrop, 1.6)*(1.0-person)*(1.0 - lamp)*(1.0-cloud)*(1.0 - smoothstep(0.10, 0.25, C/max(L, 0.05)));      // darker walls look greyer than they are
+  C *= 1.0 + uVib*back*(1.0-cloud)*(1.0 - smoothstep(0.02, 0.20, C));
   float amber = uMellow*(1.0-person)*(1.0-lamp)*(1.0-sky)*smoothstep(0.30, 0.55, h)*(1.0 - smoothstep(1.5, 1.9, h))*(1.0 - smoothstep(0.42, 0.68, L)), much = C/max(L, 0.05) - 0.125;
   if(much > 0.0) C = mix(C, L*(0.125 + 0.075*(1.0 - exp(-much/0.075))), amber);      // a dim room in lamplight is brown, not orange: the lamps carry the colour
   // Richer, never loud: how much colour may be added to what is there. A sky may
   // gain the most, clothes hardly any.
   float had = length(lab.yz)*L/L0, gain = C/max(had, 1e-4), most = mix(mix(0.40, mix(1.0, 1.7, blue), sky), 0.12, person);
   if(gain > 1.0) C *= mix((1.0 + most*(1.0 - exp((1.0-gain)/most)))/gain, 1.0, max(skin, hair));
-  float top = mix(0.140, 0.105, blue), knee = 0.6*top;
+  float top = mix(0.140, mix(0.105, 0.150, day), blue), knee = 0.6*top;
   if(C > knee) C = mix(C, max(knee + (top-knee)*(1.0 - exp((knee-C)/(top-knee))), min(C, had)), sky);
   C *= uSat*(1.0 - mix(0.60, 0.35, skin)*(1.0-0.7*max(lamp, sky))*uStrength*smoothstep(0.78, 1.0, L));
   if(person*back > 0.01 && L > 0.62){      // white clothes are white. The cloth around here decides, or the creases of a cream shirt would look like stains

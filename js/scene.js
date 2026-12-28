@@ -1195,6 +1195,24 @@ export function analyse(rgba, w, h, { seg = null, faces: points = [], place = nu
     person, skinMap, face, shine, facing, glints, brows, traits, lack, span: shine ? spanOf(points, w, h) : 0, flash: flash && half(flash), heaven, flashW: fw, flashH: fh, light, lightW: sw, lightH: sh, marks, dye, tint, shape, relief, dome: mid, probe, spots };
 }
 
+/**
+ * The first look finds a sky by its colour, from the top of the picture down: it misses what is
+ * behind palm leaves, or takes a white wall along. The second look (a network) knows better: from
+ * now on this scene goes by that. Returns whether anything is new.
+ */
+export function learnSky(scene, second) {
+  const { light, lightW: sw, lightH: sh, probe } = scene; if (scene.taught || !second || !light) return false;
+  const open = Math.max(second.open, 0.05); let k = 4;
+  for (let y = 0, i = 2; y < sh; y++) for (let x = 0; x < sw; x++, i += 4) {
+    const z = second.light[(Math.min(second.lightH - 1, ((y + 0.5) * second.lightH / sh) | 0) * second.lightW + Math.min(second.lightW - 1, ((x + 0.5) * second.lightW / sw) | 0)) * 4 + 2];
+    light[i] = Math.max(light[i], 0) * clamp(1 + z / open, 0, 1) + Math.min(z, 0);
+  }
+  for (let y = 0; y < scene.h; y += 3) for (let x = 0; x < scene.w; x += 3, k += PROBE) probe[k] = light[(Math.min(sh - 1, (y * sh / scene.h) | 0) * sw + Math.min(sw - 1, (x * sw / scene.w) | 0)) * 4 + 2];
+  scene.cleanSky = Math.max(scene.cleanSky, second.cleanSky);      // between palm leaves even a clear sky looks uneven
+  for (const what of ['blueSky', 'skyTone', 'uneven', 'misty', 'above']) scene[what] = second[what];
+  return (scene.taught = true);
+}
+
 // ── turning a scene and a look into uniforms ───────────────────────────────
 
 // Lightness (OKLab) a face ends up at for the lightness it had, for fair, tan and
@@ -1306,7 +1324,8 @@ export function plan(scene, look) {
   u.drop = hasPerson ? P.drop / USUAL * Math.max(logit(cube(rear)) - logit(cube(uncurve(back, k))), 0) * (1 - 0.4 * ramp(0.88, 0.98, bgL[2])) * (1 - 0.7 * scene.silhouette) * (1 - 0.75 * ramp(0.14, 0.30, scene.doubt)) : 0;
 
   u.hold = 0.75 * (1 - 0.7 * dusk) * (1 - P.black);
-  u.airy = 0.75 * (1 - dusk) * (1 - P.black);
+  u.clear = scene.blueSky * scene.cleanSky;      // a clear sky gets a deeper blue. One with clouds stays bright, or it would look like bad weather
+  u.airy = mix(0.88, 0.30, u.clear) * (1 - dusk) * (1 - P.black);
   u.lamps = 0.9 - 0.10 * P.black;
   u.mellow = 0.9 * scene.muted * (1 - scene.open) * (1 - dusk) * Math.min(1, P.wb / (0.85 * USUAL));      // see `amber` in shaders.js
   u.dusk = (0.8 * dusk * Math.min(u.drop, 1.6) + 0.7 * P.dusk) * P.deep;      // an under-exposed evening sky is richer, not grey
