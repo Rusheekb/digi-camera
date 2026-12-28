@@ -159,6 +159,24 @@ const gapped = (seen) => {
 }, [through, drawn] = [gapped(true), gapped(false)];
 assert.ok(through[0] < 0.3 && drawn[0] > 0.6 && Math.min(through[1], drawn[1]) > 0.9, `a gap between an arm and the body is a person by ${(100 * through[0]).toFixed(0)}%, by ${(100 * drawn[0]).toFixed(0)}% if only one network sees it`);
 
+// White or beige trousers that the network takes for bare legs are cloth, also in their own
+// shadow, and a hand on them stays a hand. Bare legs stay skin: pale ones, and in blue light.
+const seated = (legs, by = [1, 1, 1]) => {
+  state = 5; const w = 192, h = 256, px = new Uint8ClampedArray(w * h * 4), data = new Uint8Array(w * h * CLASSES), oval = (x, y, cx, cy, a, b) => Math.hypot((x - cx) / a, (y - cy) / b) < 1;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x, head = oval(x, y, 96, 52, 24, 31), hand = oval(x, y, 96, 176, 30, 13), leg = !hand && y > 160 && Math.abs(x - 96) < 74, top = y > 84 && Math.abs(x - 96) < 58, dim = 0.55 + 0.45 * Math.min(1, Math.abs(x - 96) / 36);
+    (head || hand ? [150, 104, 80] : leg ? legs.map((v, j) => v * dim * by[j]) : top ? [60, 80, 120] : [90, 100, 110]).forEach((v, j) => { px[i * 4 + j] = v + (rnd() - 0.5) * 4; });
+    px[i * 4 + 3] = 255; data[i * CLASSES + (head ? 3 : hand || leg ? 2 : top ? 4 : 0)] = 255;
+  }
+  const P = Float32Array.from({ length: 478 * 3 }, (_, i) => { const j = OVAL.indexOf(Math.floor(i / 3)), at = j < 0 ? i : j * Math.PI / 18, r = j < 0 ? 0.1 : 1; return [0.5 + r * 24 * Math.sin(at) / w, (52 - r * 31 * Math.cos(at)) / h, 0][i % 3]; });
+  const { skinMap } = check('legs', [px, w, h, { w, h, data, box: { x: 0, y: 0, w: 1, h: 1 } }], { place: PLACES.day, faces: [{ P, score: 9 }] });
+  return [[40, 220], [152, 220], [90, 220], [96, 176], [96, 52]].map(([x, y]) => { const i = y * w + x; return half(skinMap[i * 4 + 3]) + [0, 1, 2].reduce((a, j) => a + half(skinMap[i * 4 + j]) * px[i * 4 + j] / 255, 0); });
+};
+for (const [name, bare, ...more] of [['cream trousers', false, [214, 202, 188]], ['white trousers', false, [235, 235, 235]], ['bare legs', true, [190, 140, 115]], ['pale bare legs', true, [225, 190, 170]], ['bare legs in blue light', true, [190, 140, 115], [0.72, 0.9, 1.25]]]) {
+  const [left, right, shade, hand, face] = seated(...more), legs = [left, right, shade];
+  assert.ok(legs.every((x) => (bare ? x > 0.9 : x < 0.1)) && Math.min(hand, face) > 0.9, `${name} count as skin by ${legs.map((x) => `${(100 * x).toFixed(0)}%`).join(', ')}, the hand on them by ${(100 * hand).toFixed(0)}%, the face by ${(100 * face).toFixed(0)}%`);
+}
+
 // A face of one flat colour (a drawing, a mask) gives numbers as well.
 const flat = signsOf(new Uint8Array(256 * 256 * 4).fill(150), Float32Array.from({ length: 478 * 3 }, () => 40 + 176 * rnd()));
 assert.ok(flat?.flat().every(Number.isFinite), `signs of a flat face: ${flat}`);

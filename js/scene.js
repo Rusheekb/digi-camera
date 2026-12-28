@@ -841,6 +841,26 @@ export function analyse(rgba, w, h, { seg = null, faces: points = [], place = nu
     for (let i = 0; i < n; i++) if (P[i] > 0.5 && K[i] < P[i]) { const some = 1 - none[i]; if (some > 0.12) K[i] = Math.max(K[i], P[i] * (1 - H[i]) * Math.min(1, (body[i] + head[i]) / some) * ramp(0.12, 0.40, some) * ramp(0.5, 0.8, P[i])); }
   }
 
+  // White or beige trousers are bare legs to the network now and then. In light that leaves the
+  // face its colour, skin is never that pale over a wide area: there it is cloth, as far as it
+  // goes without an edge, also into its own shadow. A hand that lies on it stays a hand.
+  if (skin && skin.trust > 0.5 && Math.hypot(skin.u, skin.v) > 0.085) {
+    let some = 0, face = 1; for (let i = 0; i < n; i++) { some += K[i] > 0.5 && F[i] < 0.3 && L[i] > 0.8 * skin.L && C[i] < 0.06 * L[i]; face += F[i]; }
+    if (some > 0.014 * n) {
+      const on = K.map((k, i) => k * (1 - F[i]) * (1 - H[i])), all = blur(on, w, h, 0.008 * long, 2), [l, a, b] = [L, A, B].map((m) => blur(m.map((x, i) => x * on[i]), w, h, 0.008 * long, 2).map((x, i) => x / (all[i] + 1e-3)));
+      const like = new Float32Array(n), pale = on.map((k, i) => {
+        const s = Math.max(l[i], 0.05), red = a[i] / s / Math.max(skin.u, 0.04), yellow = b[i] / s / Math.max(skin.v, 0.04); like[i] = Math.min(red, yellow);
+        return k < 0.5 ? 0 : (1 - ramp(0.032, 0.044, Math.hypot(a[i], b[i]) / s)) * ramp(-0.25, -0.10, like[i]) * (1 - ramp(0.45, 0.60, Math.max(red, yellow))) * ramp(0.90, 1.10, l[i] / skin.L) * (1 - ramp(0.90, 0.95, l[i]));      // bluish: that can be the light
+      });
+      const much = sum(pale), wide = ramp(0.014, 0.022, much / n) * ramp(0.40, 0.65, much / face);
+      if (wide > 0) {
+        const near = blur(pale, w, h, 0.022 * long, 2), D = travel(pale.map((x, i) => (x > 0.5 && near[i] > 0.5 ? 0 : 1e6)), ...[L, A, B].map((m) => blur(m, w, h, Math.max(1, 0.002 * long), 1)), w, h, 2, 0.10, 0.009);
+        const [rest, whole] = [on.map((k, i) => (k + 0.01) * Math.max(ramp(0.06 * long, 0.15 * long, D[i]), ramp(0.70, 0.90, like[i]))), on.map((k) => k + 0.01)].map((m) => blur(m, w, h, 0.007 * long, 2));      // a seam goes with what it runs along
+        for (let i = 0; i < n; i++) if (K[i] > 0) K[i] *= mix(1, rest[i] / whole[i], wide * (1 - F[i]));
+      }
+    }
+  }
+
   // A bare back or belly is a top to the network now and then. What runs on from skin
   // without an edge, and has its colour, is skin.
   const things = form && seg ? classMap(seg, 5, w, h) : null, worn = things && classMap(seg, 0, w, h).map((x, i) => ramp(0.12, 0.40, 1 - x) * (1 - ramp(0.25, 0.60, things[i])));      // a brass handbag in the hand is neither

@@ -244,6 +244,8 @@ Each has its own weakness. On a scale from 0 to 3, the judge of the last sitting
 - Photos that are already bright and clean change only a little. That is on purpose, but it is less of a transformation than people may expect.
 - What is blurry stays blurry. On small photos of people in the dark, eyes and lips look soft once they are lit.
 - Clothes in the dark can lose their colour: a brown shirt may turn nearly black. White clothes that look strongly yellow in the photo can stay cream.
+- Trousers can be taken for bare legs, and then they get the colour of skin. White and pale beige ones are recognised as cloth by now (it happened on 1 of 294 test photos), stronger beige is too close to skin.
+- A face with deep skin in deep shade can come out too light and a little grey. There digi cannot tell for certain how deep the skin is: a lighter face in the same shade looks nearly the same.
 
 ## Skin of every depth
 
