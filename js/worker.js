@@ -42,7 +42,7 @@ onmessage = async ({ data }) => {
     if (type === 'again' && !shape) throw new Error('the network for that is not there yet');
     if (type === 'calm') { const result = correction(data); postMessage({ id, ok: true, result }, [result.on.buffer, result.back.buffer]); return; }
     const scene = read(data, type === 'again');
-    const move = scene ? ['person', 'skinMap', 'face', 'light', 'marks', 'tint', 'probe', 'flash', 'heaven', 'dye', 'shine'].map((k) => scene[k]?.buffer).filter(Boolean) : [];
+    const move = scene ? ['person', 'skinMap', 'face', 'light', 'marks', 'tint', 'probe', 'flash', 'heaven', 'dye', 'shine', 'facing', 'glints', 'brows', 'traits', 'lack'].map((k) => scene[k]?.buffer).filter(Boolean) : [];
     postMessage({ id, ok: true, result: scene }, move);
   } catch (e) { postMessage({ id, error: String(e?.message || e) }); }
 };

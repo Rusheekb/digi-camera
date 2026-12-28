@@ -49,11 +49,11 @@ All looks are plain sets of numbers in [`js/looks.js`](js/looks.js). Add your ow
 ## How it works
 
 1. **Read** ([`js/scene.js`](js/scene.js), in a background thread): one small neural network finds the people, their skin, hair and clothes, and whether the photo was taken indoors, at night, at golden hour or in daylight. Two more ([`js/faces.js`](js/faces.js)) find each face and its shape. From that and the photo itself, digi works out the colour of the light, how bright each face is, and where the sky and the lamps are.
-2. **Clean** ([`js/engine.js`](js/engine.js), [`js/shaders.js`](js/shaders.js)): noise is measured on the full-size photo, once for the person and once for the rest, and removed by that amount. Skin is smoothed and glittering pores are toned down, edges are left alone.
+2. **Clean** ([`js/engine.js`](js/engine.js), [`js/shaders.js`](js/shaders.js)): noise is measured on the full-size photo, once for the person and once for the rest, and removed by that amount. Skin is smoothed, glittering pores and small dark dots are toned down, edges are left alone.
 3. **Light**: the background is under-exposed and the person topped up with flash, the way the camera does it. Dull faces gain a lot, bright ones hardly change. On a face the light follows its shape, so forehead, nose and cheekbones catch it.
 4. **Colour**: white balance for the person and the room separately, natural skin, fresh lips, deeper greens and blues. Vivid clothes keep their colour, however much light they get.
 5. **Finish**: true black and white, contrast, sharpening.
-6. **A second look**, a moment later: one more network ([`js/shape.js`](js/shape.js)) tells which way every part of a person faces and how far away everything is. From that digi works out what a flash next to the lens would do here ([`js/light.js`](js/light.js), [`js/relight.js`](js/relight.js)). The picture gets from it what it lacks ([`js/blend.js`](js/blend.js)): more light on skin that is still too dark, softer shadows, whiter white clothes, a darker room. Small highlights are added where skin looks into the flash ([`js/shine.js`](js/shine.js)), and borders in the light that the photo does not have are smoothed away ([`js/calm.js`](js/calm.js)).
+6. **A second look**, a moment later: one more network ([`js/shape.js`](js/shape.js)) tells which way every part of a person faces, how far away everything is, and where light is missing. From that digi works out what a flash next to the lens would do here ([`js/light.js`](js/light.js), [`js/relight.js`](js/relight.js)). The picture gets from it what it lacks ([`js/blend.js`](js/blend.js)): more light on skin that is still too dark, the light on face and body spread as a flash spreads it, whiter white clothes, a darker room. Eyes, brows and lips keep their contrast. Small highlights are added where skin looks into the flash ([`js/shine.js`](js/shine.js)), and borders in the light that the photo does not have are smoothed away ([`js/calm.js`](js/calm.js)).
 
 Steps 2 to 5 run on the graphics chip (WebGL 2) at full resolution. Step 6 is worked out in the background on a small copy, and the picture on the screen changes when it is ready. A saved photo always waits for it. The viewfinder uses steps 1 and 3 to 5 on a smaller picture and reads the scene more roughly, so that it keeps up.
 
@@ -76,8 +76,8 @@ npm test
 Needs [Playwright](https://playwright.dev) (`npm install`, then `npx playwright install chromium`) and takes about seven minutes. It runs five scripts, which also work on their own with `node tests/<name>.mjs`:
 
 - `scene`: how photos are read and what is planned for them, without a browser
-- `light`: the second look: no marks on walls, teeth stay white, no haze around a phone in front of the sky, faces shine in the right places, without a browser
-- `render`: pictures whose result is known in advance: no change at strength 0, no steps in skies, no blots, no dark dots, a red dress stays red, a piece of wall that was taken for hair gets no border
+- `light`: the second look: no marks on walls, teeth stay white, eyes stay clear, pale skin stays pale, no haze around a phone in front of the sky, faces shine in the right places, without a browser
+- `render`: pictures whose result is known in advance: no change at strength 0, no steps in skies, no blots, no dark dots, a soft shine stays soft, a red dress stays red, a piece of wall that was taken for hair gets no border
 - `smoke`: the whole app with a fake camera: take photos, convert some, save. Screenshots land in `tests/out/`
 - `robust`: what goes wrong on real phones: lost connection, full storage, a camera that is taken away, half an update
 

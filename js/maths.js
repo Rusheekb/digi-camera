@@ -35,6 +35,14 @@ export function blur(src, w, h, r, passes = 3, out = new Float32Array(src.length
   return out;
 }
 
+// A map at another size.
+export function resized(v, w, h, W, H) {
+  if (w === W && h === H) return v;
+  const out = new Float32Array(W * H), at = (n, N) => Array.from({ length: n }, (_, i) => { const p = clamp((i + 0.5) * N / n - 0.5, 0, N - 1), k = Math.floor(p); return [k, Math.min(k + 1, N - 1), p - k]; }), xs = at(W, w), ys = at(H, h);
+  ys.forEach(([a, b, t], y) => xs.forEach(([c, d, u], x) => { out[y * W + x] = mix(mix(v[a * w + c], v[a * w + d], u), mix(v[b * w + c], v[b * w + d], u), t); }));
+  return out;
+}
+
 // 32-bit to 16-bit floats, the format the maps are stored in on the GPU.
 const F32 = new Float32Array(1), U32 = new Uint32Array(F32.buffer);
 export function half(src) {

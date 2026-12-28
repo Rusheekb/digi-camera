@@ -154,7 +154,7 @@ If digi is unsure where a person ends, the flash fades out there instead of leav
 
 These rules know where a person is, but not what shape they have. That gives clean pictures with too little flash in them. A real flash follows the curve of a cheek and fades with distance, and that is what the pictures of the real apps had and digi's did not. When judges who did not know which picture was whose put an app's picture first, their reasons were nearly always these: the face, chest and hands are clearly the brightest skin, the light on the body has no patches, there is soft gloss, white clothes are really white, and the room is darker.
 
-So a moment after the first edit is on the screen, digi looks at the photo again. A fourth network ([`js/shape.js`](../js/shape.js), [model/README.md](../model/README.md)) says for every part of the picture which way it faces, how far away it is, and what is person or sky. From this a second edit is worked out on a copy of 512 pixels:
+So a moment after the first edit is on the screen, digi looks at the photo again. A fourth network ([`js/shape.js`](../js/shape.js), [model/README.md](../model/README.md)) says for every part of the picture which way it faces, how far away it is, what is person or sky, and how much light it lacks compared with a photo in good light from the front. It learned the last one from photos that had such light and were made bad on purpose. From this a second edit is worked out on a copy of 512 pixels:
 
 | Finding | What digi does | Where |
 | --- | --- | --- |
@@ -164,19 +164,21 @@ So a moment after the first edit is on the screen, digi looks at the photo again
 
 This edit is much stronger than the first one, and wrong more often: a network this small misses a finger or a phone in a hand now and then. On its own it lost to the first edit. So the first edit stays, and gets from the second only what it lacks ([`js/blend.js`](../js/blend.js)):
 
-- **More light, never less, on people**, and none on what is bright already. Hair gets a quarter of it and coloured clothes half, so black hair stays black.
-- **Softer shadows on skin** that the old light has left: eye sockets in the sun, one side of a face. On the body only half as much, so that collarbones and muscles stay. A beard is not a shadow, because its colour differs from the skin.
-- **Skin half way between the two colours**, but never much richer than in the first edit, and never orange. Shoulders, arms, chest and legs end a little darker and richer than the face. In the pictures of the apps that is what looks tanned, and it lets the face stand out.
+- **More light, never less, on people**, and none on what is bright already. Hair gets a quarter of it and coloured clothes half, so black hair stays black. Only blonde hair in the dark is lit like the skin next to it, because a flash does that.
+- **The light on skin is spread anew** (`mould`), the way a flash next to the lens would spread it. Where the two edits make a place brighter or darker than the skin around it, about a third of that stays. On top comes a share of the light that the network says is missing, a little for places that look into the lens, and a little less at the outline of the body. Then part of the old light goes, small bright patches first. How far the brightest and the darkest skin lie apart follows the pictures of the apps. A shadow with a hard edge is treated as one piece, or a line would be left where it ends. Nothing gets brighter as a whole by this.
+- **A face keeps its features.** Even light alone makes a face look flat. Eyes, brows and lips stay at least as dark against the skin as in the photo, half as much again in the dark. The fine shades of a face in the dark, which the added light had washed out, come back. Eyebrows are lit like the skin around them, eyes and teeth are nearly neutral.
+- **Skin half way between the two colours**, but never much richer than in the first edit, and never orange. Pale skin in good light stays pale. Shoulders, arms, chest and legs end a little darker and richer than the face. In the pictures of the apps that is what looks tanned, and it lets the face stand out.
 - **Clean black and white**: white clothes lose a colour cast, black ones what little colour they have.
 - **Hair with colour**: dark hair loses the grey veil that extra light puts on it, but keeps what is brown in it. In the pictures of the apps, black hair is never a neutral black but a very dark, warm brown, and pale blonde hair is richer than in the photo. Hair that has enough colour gets no more: it would turn orange.
-- **Depth**: behind people it gets darker where the second edit is darker. Skies stay. A place that is bright all over steps back a little.
+- **Depth**: behind people in good light it gets darker where the second edit is darker. Skies stay. A place that is bright all over steps back a little. Behind people in the dark it stays about as bright as it was: that is what the apps do, and it was one of the clearest differences to them. `Night` and the slider for the background still darken it.
+- **What lies behind somebody stays behind**: the gap between an arm and the body stays dark, and the line that a light from behind draws around skin goes.
 
 All of this is smoothed inside each area and never across an outline, so a mistake of the network leaves no mark.
 
 Three more steps follow:
 
 - **No border that the photo does not have** ([`js/calm.js`](../js/calm.js)). Every step of the edit from one pixel to the next is compared with the step the photo makes there. Steps that are larger shrink, and the light is put together again from the smaller ones ([Pérez, Gangnet and Blake 2003](https://doi.org/10.1145/882262.882269) describe the method). This also removes marks of the first edit, like a blot on a wall or a line across a forehead.
-- **Gloss** ([`js/shine.js`](../js/shine.js)): small, soft highlights on the forehead, the ridge of the nose, the cheekbones and the chin, only where the face looks into the flash. On shoulders, arms and legs they are broader and weaker.
+- **Gloss** ([`js/shine.js`](../js/shine.js)): small, soft highlights on the forehead, the ridge of the nose, the cheekbones and the chin, only where the face looks into the flash. On shoulders, arms and legs they are broader and weaker. They fade out gently. An earlier version had made patches with a hard edge on some foreheads.
 - **Clean outlines** (`outlined` in `shaders.js`): a pixel on the edge of a person has a bit of both sides in it. The photo tells how much, and the pixel gets the same share of what the two sides have become. It cannot be brighter, darker or more colourful than both of them. Without this, a dark person in front of a bright sky gets a pale or orange line around them.
 
 If this network has not arrived yet, or the download failed, the first edit is shown and saved as before.
@@ -189,15 +191,17 @@ Compared with what the real apps made of the same photos (up to 63 photos). The 
 
 "The orange version" is digi before this rework, described under [In short](#in-short).
 
-| Region | Photo before | The orange version | Before the second look | digi now |
-| --- | --- | --- | --- | --- |
-| Face | 15.3 | 13.6 | 7.2 | **6.4** |
-| Other skin | 14.2 | 12.6 | 7.5 | **6.3** |
-| Clothes | 10.2 | 10.1 | 6.2 | **5.5** |
-| Background | 12.1 | 10.6 | 7.6 | **7.4** |
-| Skin, colour only | 2.4 | 2.9 | 1.5 | **1.3** |
-| Distribution of light and dark | 8.3 | 9.2 | 6.6 | **6.4** |
-| Hair | 5.5 | 7.1 | 5.2 | **4.3** |
+| Region | Photo before | The orange version | Before the second look | With it, first version | digi now |
+| --- | --- | --- | --- | --- | --- |
+| Face | 15.3 | 13.6 | 7.2 | 6.4 | **6.3** |
+| Other skin | 14.2 | 12.6 | 7.5 | 6.3 | **6.3** |
+| Clothes | 10.2 | 10.1 | 6.2 | 5.5 | **5.5** |
+| Background | 12.1 | 10.6 | 7.6 | 7.4 | **7.5** |
+| Skin, colour only | 2.4 | 2.9 | 1.5 | 1.3 | **1.3** |
+| Distribution of light and dark | 8.3 | 9.2 | 6.6 | 6.4 | **6.1** |
+| Hair | 5.5 | 7.1 | 5.2 | 4.3 | **4.1** |
+
+Typical colours say nothing about where on a face the light is. Measured that way (how much brighter or darker than the rest of the face each spot is, in percent, on average) the photos differ from the pictures of the apps by 6.5, the first version with the second look by 5.8, and digi now by 5.3.
 
 The orange version moved skin colour, tones and hair *away* from the real thing. The apps also differ from each other, so zero is not possible. These pairs were also used to set the numbers: the table shows how well digi fits them, not how it does on new photos.
 
@@ -217,12 +221,15 @@ Numbers only say how close the typical colours are. So after each round of work 
 | 8 | 40 photos the apps have edited, 64 stock photos | digi without the second look, and the second edit alone | the second edit lost: 4 to 13, with the app's picture first on the other 23, and 25 to 39 on the stock photos. Since then only parts of it are used |
 | 9 | 32 stock photos, not used before | digi without and with the second look | better with it on 20 |
 | 10 | 100 sheets in five sittings, 56 different photos the apps have edited | digi without the second look, five states of digi with it, and the app's picture | first place: app 65, with it 25, without it 10. In the last three sittings (60 sheets) it was better with it on 37. Quality there: app 7.1, with it 6.2, without it 6.1 |
+| 11 | 56 sheets in three sittings, 30 different photos the apps have edited | digi after round 10, three states of the new light on skin, and the app's picture | first place: app 42, new 7, before 7. The first two states were no better than digi before (18 of 38 sheets). The last one, digi now, was better on 15 of 18. Quality there: app 7.6, now 5.9, before 5.6 |
 
 The snapshots of rounds 6 and 7 come from a public collection of everyday photos ([Open Images](https://storage.googleapis.com/openimages/web/index.html)): blurry, crowded, badly lit. In round 7 the newer state was called better than the untouched photo on 37 and 36 of 40.
 
-**Next to the real apps** digi still usually comes second. On photos with decent light the two are about level. With people in the dark or against the sun the apps are clearly ahead, and the reasons given are nearly always these: small wet highlights exactly on cheekbones, collarbones and shoulders; the same strength and colour of light from the face to the hands; no trace of the old light. From the pictures, the apps redraw people with an image model. That can invent what the photo does not show: the shape of a muscle, single shiny strands of hair, an eye that was in the dark. digi changes the light of the pixels that are there, on the phone. On average, brightness, colour, contrast and gloss of skin are now the same as in the pictures of the apps. What is missing is the invented part.
+**Next to the real apps** digi still usually comes second. In the last sitting its picture was put before the app's on 4 of 10 photos with decent light, and on none of the 8 with people in the dark or against the sun. The reasons given there are nearly always these: the whole face lit evenly, with no trace of the old light; sharp eyes, lashes and lips; small wet highlights exactly on cheekbones and shoulders; no pale line around an arm. From the pictures, the apps redraw people with an image model. That can invent what the photo does not show: the shape of a muscle, single shiny strands of hair, an eye that was in the dark. digi changes the light of the pixels that are there, on the phone. On average, brightness, colour, contrast and gloss of skin are now the same as in the pictures of the apps. What is missing is the invented part.
 
-Each has its own weakness. On a scale from 0 to 3, the judges of the last 60 sheets gave the apps 1.1 for orange and digi 0.6, but digi 1.4 for looking artificial and the apps 0.7.
+The comparison is also harder for digi than real use is. The photos before the edit come from posts that show both versions, so they are small, recompressed screenshots, with faces of 36 to 180 pixels. The apps had the original. In a dark photo of that kind there is little left of an eye.
+
+Each has its own weakness. On a scale from 0 to 3, the judge of the last sitting gave the apps 0.9 for orange and digi 0.7, but digi 1.3 for looking artificial and the apps 0.7.
 
 **What still goes wrong.** A judge who only looked for faults found one that an ordinary user would notice on 22 of the 40 snapshots of round 7, and called 7 of the 40 results bad. Some of those faults are fixed since, among them torn patches of light on people out of focus and face paint that made hair and leaves pink. These remain:
 
@@ -233,7 +240,9 @@ Each has its own weakness. On a scale from 0 to 3, the judges of the last 60 she
 - People who are nearly black in front of a sunset get light, but look flat and matte, sometimes with a thin pale line around them.
 - Hard light that was there before gets softer and does not go away: sun in the eye sockets, a red lamp on the chest, a shadow across a white top.
 - Photos that are already bright and clean change only a little. That is on purpose, but it is less of a transformation than people may expect.
-- What is blurry stays blurry.
+- What is blurry stays blurry. On small photos of people in the dark, eyes and lips look soft once they are lit.
+- Clothes in the dark can lose their colour: a brown shirt may turn nearly black. White clothes that look strongly yellow in the photo can stay cream.
+- A daylight sky with thin clouds can get duller than it was.
 
 ## Skin of every depth
 

@@ -188,9 +188,9 @@ export class Engine {
     if (this.lost) return false;
     const k = Math.min(1, CALM_EDGE / Math.max(w, h)), sw = Math.max(8, Math.round(w * k)), sh = Math.max(8, Math.round(h * k)), long = Math.max(sw, sh);
     if (this.source !== src || this.scene !== scene) { const s = Math.max(w, h) > 2 * CALM_EDGE ? toCanvas(src, w, h, 2 * CALM_EDGE) : src; this.setSource(s, s === src ? w : s.width, s === src ? h : s.height, scene); }
-    const small = (view) => (this.render(P, sw, sh, { small: true, ...view }) ? this.pixels(this.targets.small).buffer : null), job = { w: sw, h: sh, of: `${scene.id} ${sw} ${sh}`, amount: Math.min(P.strength / 0.8, 1) * Math.min(P.flash, 1) };
+    const small = (view) => (this.render(P, sw, sh, { small: true, ...view }) ? this.pixels(this.targets.small).buffer : null), job = { w: sw, h: sh, of: `${scene.id} ${sw} ${sh}`, amount: Math.min(P.strength / 0.8, 1) * Math.min(P.flash, 1), rear: (1 - P.black) * Math.min(Math.max(2 - P.drop, 0) / 0.9, 1) };
     job.first = small({ clean: !!second }); let drop = 0;
-    if (second) { this.relight ||= this.begin(FS_RELIGHT); this.setScene(second); job.second = small({ second: true }); drop = this.plan2.drop; job.parts = small({ second: true, parts: true }); job.span = second.span * long; this.setScene(scene); }
+    if (second) { this.relight ||= this.begin(FS_RELIGHT); this.setScene(second); job.second = small({ second: true }); drop = this.plan2.drop; job.parts = small({ second: true, parts: true }); job.span = second.span * long; job.dusk = second.dusk; job.maps = { facing: second.facing, glints: second.glints, brows: second.brows, traits: second.traits, lack: second.lack, w: second.w, h: second.h }; this.setScene(scene); }
     job.photo = this.pixels(this.targets.smallPhoto).buffer;
     if (!job.first || (second && !job.parts)) return false;
     const { faces, bare } = second || scene; job.faces = bare ? [] : faces.map((f) => ({ x: f.x * sw, y: f.y * sh, size: f.size * long }));

@@ -16,7 +16,7 @@
 
 import { shapeOf, relightFace } from './faces.js';
 import { flashOn } from './light.js';
-import { shapeAt } from './shape.js';
+import { shapeAt, lackOf } from './shape.js';
 import { shineOf, spanOf } from './shine.js';
 import { clamp, mix, ramp, blur, half, LINEAR as LIN } from './maths.js';
 
@@ -627,7 +627,7 @@ export function analyse(rgba, w, h, { seg = null, faces: points = [], place = nu
 
   // Masks at analysis size.
   let P = new Float32Array(n), K = new Float32Array(n), F = new Float32Array(n), H = new Float32Array(n);
-  let hasPerson = false, unsure = null, torn = null, outline = null, second = null, tapped = null, doubt = 0, shapes = [], friends = [], away = null;
+  let hasPerson = false, unsure = null, torn = null, outline = null, second = null, tapped = null, none = null, doubt = 0, shapes = [], friends = [], away = null;
   if (seg) {
     const bg = classMap(seg, 0, w, h), body = classMap(seg, 2, w, h), cloth = classMap(seg, 4, w, h); H = classMap(seg, 1, w, h); F = classMap(seg, 3, w, h);
     for (let i = 0; i < n; i++) { P[i] = clamp((0.9 - bg[i]) / 0.87, 0, 1); K[i] = Math.min(1, body[i] + F[i]); }   // the network never says 100% background
@@ -691,7 +691,9 @@ export function analyse(rgba, w, h, { seg = null, faces: points = [], place = nu
       const waver = settle(P, w, h).doubt.map((x, i) => x * dress[i]), one = agree(P, L, A, B, w, h); P = P.map((x, i) => mix(x, one[i], dress[i]));
       torn = blur(waver, w, h, 0.03 * long, 2).map((x) => ramp(0.05, 0.30, x));
       const p = settle(P, w, h), k = settle(K, w, h);
-      P = P.map((x, i) => mix(p.mask[i], x, dress[i])); K = k.mask;
+      // Where both networks say that it is nobody, as in the gap between an arm and the body, no doubt around it counts.
+      none = second && P.map((x, i) => (1 - ramp(0.30, 0.50, x)) * (1 - ramp(0.30, 0.50, second[at2(i)])));
+      P = P.map((x, i) => mix(mix(p.mask[i], x, dress[i]), x, none ? none[i] : 0)); K = none ? k.mask.map((x, i) => mix(x, K[i], none[i])) : k.mask;
       // Inside a face whose points are known, colour has no say: the far cheek may
       // look just like the wall behind it. Unless it is a grey face on a poster.
       for (const s of shapes) {
@@ -887,7 +889,7 @@ export function analyse(rgba, w, h, { seg = null, faces: points = [], place = nu
   // mistake: let it run out slowly.
   if (unsure && seg) {
     const loose = looseBorders(P, unsure, L, A, B, w, h, !!form);
-    if (loose) { const wide = [P, K, H].map((m) => blur(m, w, h, 0.05 * long, 2)); for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) if (loose[i] > 0) { const k = loose[i] * (1 - F[i]) * (second ? 1 - ramp(0.6, 0.9, second[at(x, y)]) : 1); P[i] = mix(P[i], wide[0][i], k); K[i] = mix(K[i], wide[1][i], k); H[i] = mix(H[i], wide[2][i], k); unsure[i] = Math.max(unsure[i], k); } }
+    if (loose) { const wide = [P, K, H].map((m) => blur(m, w, h, 0.05 * long, 2)); for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) if (loose[i] > 0) { const k = loose[i] * (1 - F[i]) * (second ? (1 - ramp(0.6, 0.9, second[at(x, y)])) * (1 - none[i]) : 1); P[i] = mix(P[i], wide[0][i], k); K[i] = mix(K[i], wide[1][i], k); H[i] = mix(H[i], wide[2][i], k); unsure[i] = Math.max(unsure[i], k); } }
   }
   // The same for clothes it flickers on, like the coat of someone out of focus at the
   // front: a guess, so its border stays as wide as it is and is not made sharp again.
@@ -900,7 +902,7 @@ export function analyse(rgba, w, h, { seg = null, faces: points = [], place = nu
   // would show as blots once its haze is gone. Dark places share one opinion.
   if (seg && hasPerson) {
     const dark = L.map((x, i) => (1 - ramp(0.24, 0.36, x)) * (1 - K[i])), num = blur(dark.map((x, i) => x * P[i]), w, h, 0.022 * long, 2), den = blur(dark, w, h, 0.022 * long, 2);
-    for (let i = 0; i < n; i++) if (dark[i] > 0) P[i] = mix(P[i], num[i] / (den[i] + 1e-6), 0.9 * dark[i]);
+    for (let i = 0; i < n; i++) if (dark[i] > 0) P[i] = mix(P[i], num[i] / (den[i] + 1e-6), 0.9 * dark[i] * (none ? 1 - none[i] : 1));
   }
   const BG = new Float32Array(n), Y = new Float32Array(n);
   for (let i = 0; i < n; i++) { BG[i] = 1 - P[i]; Y[i] = cube(L[i]); }
@@ -1146,7 +1148,8 @@ export function analyse(rgba, w, h, { seg = null, faces: points = [], place = nu
   }
 
   // Where skin will shine in it.
-  const shine = form && hasPerson ? shineOf(points, w, h, form, K.map((x, i) => Math.max(x - H[i], 0))) : null;
+  const dusk = hasPerson && skin ? 1 - ramp(0.42, 0.50, skin.L + 0.12 * (skin.deep || 0)) : 0;      // people in the shade or in the dark. Deep skin is darker in good light too
+  const { shine, facing, glints, brows, traits } = form && hasPerson ? shineOf(points, w, h, form, K.map((x, i) => Math.max(x - H[i], 0)), Float32Array.from(Y, (y) => Math.log(Math.max(y, 1e-3))), size * Math.sqrt(n), dusk) : {}, lack = form && hasPerson ? lackOf(form, w, h) : null;
 
   // How much the strands of dark hair stand out from what is around them.
   let threads = 0.1;
@@ -1188,8 +1191,8 @@ export function analyse(rgba, w, h, { seg = null, faces: points = [], place = nu
   }
   let aside = 0;      // somebody small at the very edge: the photo is about something else
   if (hasPerson) { let all = 0, x0 = 0; for (let i = 0; i < n; i++) { all += P[i]; x0 += P[i] * (i % w); } aside = ramp(0.26, 0.38, Math.abs(x0 / Math.max(all, 1) / w - 0.5)) * (1 - ramp(0.20, 0.35, all / n)); }
-  return { bare, aside, w, h, raven, hues, threads, fog, hasPerson, faces: faces.map((f) => ({ x: f.x / w, y: f.y / h, L: f.L, front: f.front, size: Math.sqrt(f.area) / long, deep: f.deep, fair: f.fair, score: f.score, less: f.less, area: f.area / n })), doubt, mixed, silhouette, place, open, golden, blueSky: sky ? sky.deep : 0, cleanSky: sky ? sky.clean : 0, skyTone: sky ? sky.tone : [0, 0], uneven: sky ? sky.uneven : 0, misty: sky ? sky.misty : 0, above: sky ? BG.reduce((s, x, i) => s + x * sky.mask[i], 0) / Math.max(BG.reduce((s, x) => s + x, 0), 1) : 0, lamplit, muted, whites, red, skin, faceArea, skinArea, size, base, bgL, pL, allL, cast, castS, colour,
-    person, skinMap, face, shine, span: shine ? spanOf(points, w, h) : 0, flash: flash && half(flash), heaven, flashW: fw, flashH: fh, light, lightW: sw, lightH: sh, marks, dye, tint, shape, relief, dome: mid, probe, spots };
+  return { bare, aside, dusk, w, h, raven, hues, threads, fog, hasPerson, faces: faces.map((f) => ({ x: f.x / w, y: f.y / h, L: f.L, front: f.front, size: Math.sqrt(f.area) / long, deep: f.deep, fair: f.fair, score: f.score, less: f.less, area: f.area / n })), doubt, mixed, silhouette, place, open, golden, blueSky: sky ? sky.deep : 0, cleanSky: sky ? sky.clean : 0, skyTone: sky ? sky.tone : [0, 0], uneven: sky ? sky.uneven : 0, misty: sky ? sky.misty : 0, above: sky ? BG.reduce((s, x, i) => s + x * sky.mask[i], 0) / Math.max(BG.reduce((s, x) => s + x, 0), 1) : 0, lamplit, muted, whites, red, skin, faceArea, skinArea, size, base, bgL, pL, allL, cast, castS, colour,
+    person, skinMap, face, shine, facing, glints, brows, traits, lack, span: shine ? spanOf(points, w, h) : 0, flash: flash && half(flash), heaven, flashW: fw, flashH: fh, light, lightW: sw, lightH: sh, marks, dye, tint, shape, relief, dome: mid, probe, spots };
 }
 
 // ── turning a scene and a look into uniforms ───────────────────────────────

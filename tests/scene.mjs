@@ -30,8 +30,8 @@ function photo({ skin = [190, 140, 115], cloth = [240, 240, 240], hair = [30, 25
 
 const PLACES = { indoors: { indoors: 1, night: 0, golden: 0, day: 0 }, night: { indoors: 0, night: 1, golden: 0, day: 0 }, golden: { indoors: 0, night: 0, golden: 1, day: 0 }, day: { indoors: 0, night: 0, golden: 0, day: 1 } };
 
-function check(name, [px, w, h, seg], { aim = null, place = null, faces = [] } = {}) {
-  const scene = analyse(px, w, h, { seg, aim, place, faces });
+function check(name, [px, w, h, seg], { aim = null, place = null, faces = [], form = null } = {}) {
+  const scene = analyse(px, w, h, { seg, aim, place, faces, form });
   for (const key of ['light', 'marks', 'tint', 'probe', 'person', 'skinMap']) {
     for (const v of scene[key] || []) assert.ok(Number.isFinite(v), `${name}: ${key} holds ${v}`);
   }
@@ -135,6 +135,21 @@ for (const seed of [1, 2, 3]) {
   let most = 0; for (let y = Math.round(h * 0.2); y < h - 8; y++) for (let x = 4; x < w * 0.28; x++) { const i = y * w + x; most = Math.max(most, Math.abs(m[i + 4] - m[i - 4]), Math.abs(m[i + 4 * w] - m[i - 4 * w])); }
   assert.ok(most < 0.6, `light on a coat out of focus: a border of ${most.toFixed(2)} within 8 pixels`);
 }
+
+// A gap between an arm and the body. The network for people hesitates around it, the one for shapes sees through as well: it stays open.
+const gapped = (seen) => {
+  state = 11; const w = 192, h = 256, px = new Uint8ClampedArray(w * h * 4), data = new Uint8Array(w * h * CLASSES), W = w / 2, H = h / 2, form = { w: W, h: H, box: { x: 0, y: 0, w: 1, h: 1 }, n: new Float32Array(W * H * 3), m: new Float32Array(W * H), d: new Float32Array(W * H), s: new Float32Array(W * H), g: new Float32Array(W * H * 3) };
+  const inside = (x, y) => Math.abs(x - 96) < 60 && y > 80, gap = (x, y) => Math.hypot((x - 70) / 8, (y - 170) / 13), head = (x, y) => Math.hypot((x - 96) / 24, (y - 48) / 31) < 1;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x, q = gap(x, y), face = head(x, y), body = inside(x, y), skin = face || (body && q >= 1), sure = body && !face ? (q < 0.9 ? 0.1 : q < 1.1 ? 0.4 : q < 2.6 ? 0.75 : 1) : 1, c = skin ? [120, 82, 66] : [62, 64, 72];
+    for (let j = 0; j < 3; j++) px[i * 4 + j] = c[j] + (rnd() - 0.5) * 4;
+    px[i * 4 + 3] = 255; if (face || body) { data[i * CLASSES + (face ? 3 : 2)] = 255 * sure; data[i * CLASSES] = 255 * (1 - sure); } else data[i * CLASSES] = 255;
+    if (x % 2 && y % 2) { const j = (y >> 1) * W + (x >> 1), on = face || (body && (q >= 1 || !seen)); form.m[j] = on ? 1 : 0; form.d[j] = on ? 0.3 : 1.5; form.n[j * 3 + 2] = 1; }
+  }
+  const { person } = check('a gap', [px, w, h, { w, h, data, box: { x: 0, y: 0, w: 1, h: 1 } }], { place: PLACES.night, form: [form] }), at = (x, y) => { const i = y * w + x; return half(person[i * 4 + 3]) + [0, 1, 2].reduce((a, j) => a + half(person[i * 4 + j]) * px[i * 4 + j] / 255, 0); };
+  return [at(70, 170), at(120, 170)];
+}, [through, drawn] = [gapped(true), gapped(false)];
+assert.ok(through[0] < 0.3 && drawn[0] > 0.6 && Math.min(through[1], drawn[1]) > 0.9, `a gap between an arm and the body is a person by ${(100 * through[0]).toFixed(0)}%, by ${(100 * drawn[0]).toFixed(0)}% if only one network sees it`);
 
 // A face of one flat colour (a drawing, a mask) gives numbers as well.
 const flat = signsOf(new Uint8Array(256 * 256 * 4).fill(150), Float32Array.from({ length: 478 * 3 }, () => 40 + 176 * rnd()));

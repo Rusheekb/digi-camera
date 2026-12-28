@@ -8,7 +8,7 @@ const CACHE = 'digi-model-2';   // kept across app updates, also when offline
 // The networks and their sizes in bytes. A file of another size is damaged or
 // belongs to another version of the app: it is not used and not kept.
 export const FILES = { people: ['people.bin', 4280624], find: ['find.bin', 222100], face: ['face.bin', 1411720] };
-export const MORE = { shape: ['shape.bin', 4988424] };      // for the second look at a photo: comes after the others
+export const MORE = { shape: ['shape.bin', 4990176] };      // for the second look at a photo: comes after the others
 const EMPTY = 0.004;            // share of the frame below which there is nobody
 const STALL = 15000;            // ms without any data for any of the files after which the download is given up
 

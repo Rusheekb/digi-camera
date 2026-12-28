@@ -182,6 +182,31 @@ try {
   assert.ok(shine.dip < 0.06, `between the shade and the bright side of a face the colour is ${(100 * shine.dip).toFixed(0)}% weaker than further on`);
   assert.ok(shine.pale > 0.4 && shine.pale < 0.9, `a bright spot on a face has ${(100 * shine.pale).toFixed(0)}% of the colour next to it`);
 
+  // A soft shine on a face stays soft: it does not turn into a flat patch with an edge.
+  const gleam = await page.evaluate(async () => {
+    const res = [];
+    for (const [what, base, wide] of [['in good light', 1, 0.09], ['in the dark', 0.45, 0.05]]) {
+      const light = (u, v) => base * (0.9 + 0.1 * Math.cos(Math.PI * Math.min(1, Math.hypot((u - 0.5) / wide, (v - 0.27) / (0.75 * wide)))));
+      const r = await shoot((u, v) => { const k = person(u, v); return k === 3 ? [212, 156, 128].map((c) => c * light(u, v)) : k === 4 ? [60, 60, 70] : [40, 36, 34]; }, person, 'g7x', {}, { known: true, w: 600, h: 800, change: (scene) => { for (let i = 3; i < scene.face.length; i += 4) scene.face[i] = 255; } });
+      const line = (d) => Array.from({ length: 150 }, (_, i) => { let t = 0; for (let y = 214; y < 219; y++) t += colour(d, y * r.w + 225 + i).light / 5; return t; }), bend = (l) => Math.max(...l.slice(12).map((v, i) => Math.abs(v - 2 * l[i + 6] + l[i])));
+      res.push({ what, much: bend(line(r.after)) / bend(line(r.before)) });
+    }
+    return res;
+  });
+  assert.ok(gleam[0].much < 1.2 && gleam[1].much < 2.2, `the light on a face bends ${gleam.map((o) => `${o.much.toFixed(2)} times as much as in the photo ${o.what}`).join(', ')}`);
+
+  // Dark dots on skin (pores, dust) fade, a mole does not, nor does what is much darker.
+  const marks = await page.evaluate(async () => {
+    const spots = [[264, 240, 0.9], [336, 240, 0.9], [270, 336, 0.9], [330, 336, 0.9], [300, 304, 4]], res = [];
+    for (const depth of [0.92, 0.7]) {
+      const r = await shoot((u, v) => { const k = person(u, v), s = spots.some(([x, y, q]) => Math.hypot(u * 600 - 0.5 - x, v * 800 - 0.5 - y) < q); return k === 3 ? [200, 150, 125].map((c) => c * (s ? depth : 1)) : k === 4 ? [60, 60, 70] : [40, 36, 34]; }, person, 'g7x', {}, { known: true, w: 600, h: 800 });
+      const mark = (d, [x, y]) => { let t = 0; for (const [a, b] of [[14, 0], [-14, 0], [0, 14], [0, -14]]) t += colour(d, (y + b) * r.w + x + a).light / 4; return Math.log(t / colour(d, y * r.w + x).light); };
+      const [...left] = spots.map((s) => mark(r.after, s) / mark(r.before, s)), mole = left.pop(); res.push({ dots: Math.max(...left), mole });
+    }
+    return res;
+  });
+  assert.ok(marks[0].dots < 0.75 && marks[0].mole > 0.75 && marks[1].dots > 0.9, `faint dots on skin keep ${(100 * marks[0].dots).toFixed(0)}%, strong ones ${(100 * marks[1].dots).toFixed(0)}%, a mole ${(100 * marks[0].mole).toFixed(0)}%`);
+
   // Nor is a flag or a mark painted on a face: with more light it gets brighter, not pink.
   const paint = await page.evaluate(async () => {
     const res = [];
@@ -268,6 +293,6 @@ try {
   assert.ok(noise.clean < 0.006 && noise.noisy > 0.010 && noise.noisy < 0.022, `noise in a picture of leaves: ${noise.clean.toFixed(4)}, with noise of 0.015 added: ${noise.noisy.toFixed(4)}`);
 
   assert.deepEqual(errors, [], 'no console errors');
-  console.log(`render test passed (outline: ${Math.max(...lines.map((o) => o.bright)).toFixed(3)} ${Math.max(...lines.map((o) => o.loud)).toFixed(3)}, borders: ${borders.map((b) => `${b.without.wall.toFixed(0)} to ${b.now.wall.toFixed(0)}`).join(', ')}, shine: ${(100 * shine.dip).toFixed(0)}% ${(100 * shine.pale).toFixed(0)}%, strength 0: ${still.toFixed(2)}, blots: ${blots.toFixed(1)}, steps: ${steps.most.toFixed(2)} / ${steps.mean.toFixed(2)}, haze: ${haze.toFixed(1)}, paint: ${paint.map((o) => `${o.turned.toFixed(0)} degrees ${(100 * o.left).toFixed(0)}%`).join(', ')}, nose: ${nose.turned.toFixed(0)} degrees, ${(100 * nose.left).toFixed(0)}%, cloth: ${Math.max(...cloth.map((o) => o.step)).toFixed(1)} / ${Math.max(...cloth.map((o) => o.back)).toFixed(1)}, stripes: ${(100 * Math.min(...stripes.map((o) => o.left))).toFixed(0)}%, strong colours: ${Math.max(...edges.map((o) => o.fall)).toFixed(1)}, clothes: ${Math.max(...dress.map((o) => o.turned)).toFixed(0)} degrees, ${(100 * Math.min(...dress.map((o) => o.left))).toFixed(0)}%, dots: ${(100 * dots).toFixed(2)}%, street: ${street.map((o) => o.now.toFixed(0)).join(' ')}, leaves: ${Math.max(...leaves.map((o) => o.from - o.to)).toFixed(1)} degrees, noise: ${noise.clean.toFixed(4)} / ${noise.noisy.toFixed(4)})`);
+  console.log(`render test passed (outline: ${Math.max(...lines.map((o) => o.bright)).toFixed(3)} ${Math.max(...lines.map((o) => o.loud)).toFixed(3)}, borders: ${borders.map((b) => `${b.without.wall.toFixed(0)} to ${b.now.wall.toFixed(0)}`).join(', ')}, shine: ${(100 * shine.dip).toFixed(0)}% ${(100 * shine.pale).toFixed(0)}%, soft shine: ${gleam.map((o) => o.much.toFixed(2)).join(' ')}, dots: ${(100 * marks[0].dots).toFixed(0)}%, mole: ${(100 * marks[0].mole).toFixed(0)}%, strength 0: ${still.toFixed(2)}, blots: ${blots.toFixed(1)}, steps: ${steps.most.toFixed(2)} / ${steps.mean.toFixed(2)}, haze: ${haze.toFixed(1)}, paint: ${paint.map((o) => `${o.turned.toFixed(0)} degrees ${(100 * o.left).toFixed(0)}%`).join(', ')}, nose: ${nose.turned.toFixed(0)} degrees, ${(100 * nose.left).toFixed(0)}%, cloth: ${Math.max(...cloth.map((o) => o.step)).toFixed(1)} / ${Math.max(...cloth.map((o) => o.back)).toFixed(1)}, stripes: ${(100 * Math.min(...stripes.map((o) => o.left))).toFixed(0)}%, strong colours: ${Math.max(...edges.map((o) => o.fall)).toFixed(1)}, clothes: ${Math.max(...dress.map((o) => o.turned)).toFixed(0)} degrees, ${(100 * Math.min(...dress.map((o) => o.left))).toFixed(0)}%, dots: ${(100 * dots).toFixed(2)}%, street: ${street.map((o) => o.now.toFixed(0)).join(' ')}, leaves: ${Math.max(...leaves.map((o) => o.from - o.to)).toFixed(1)} degrees, noise: ${noise.clean.toFixed(4)} / ${noise.noisy.toFixed(4)})`);
 } catch (e) { failed = true; console.error(e); } finally { await app.close(); }
 process.exit(failed ? 1 : 0);

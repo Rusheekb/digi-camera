@@ -200,7 +200,7 @@ export function shapeOf({ P }, w, h) {
   const size = Math.sqrt((x1 - x0) * (y1 - y0)), pad = Math.ceil(0.14 * size) + 2;
   const bx = Math.max(0, Math.floor(x0) - pad), by = Math.max(0, Math.floor(y0) - pad), bw = Math.min(w, Math.ceil(x1) + pad) - bx, bh = Math.min(h, Math.ceil(y1) + pad) - by;
   if (bw < 4 || bh < 4) return null;
-  const inside = new Float32Array(bw * bh), D = new Float32Array(bw * bh * 3), near = new Float32Array(bw * bh).fill(1e9), lips = new Float32Array(bw * bh), tone = new Float32Array(bw * bh), mouth = new Float32Array(bw * bh), features = new Float32Array(bw * bh), eyes = new Float32Array(bw * bh);
+  const inside = new Float32Array(bw * bh), D = new Float32Array(bw * bh * 3), near = new Float32Array(bw * bh).fill(1e9), lips = new Float32Array(bw * bh), tone = new Float32Array(bw * bh), mouth = new Float32Array(bw * bh), features = new Float32Array(bw * bh), eyes = new Float32Array(bw * bh), brows = new Float32Array(bw * bh), traits = new Float32Array(bw * bh);
   for (let t = 0; t < MESH.length; t += 3) {
     const a = MESH[t], b = MESH[t + 1], c = MESH[t + 2], ax = X[a] - bx, ay = Y[a] - by, det = (X[b] - X[a]) * (Y[c] - Y[a]) - (X[c] - X[a]) * (Y[b] - Y[a]); if (Math.abs(det) < 1e-6) continue;
     const u0 = Math.max(0, Math.floor(Math.min(X[a], X[b], X[c]) - bx)), u1 = Math.min(bw - 1, Math.ceil(Math.max(X[a], X[b], X[c]) - bx)), v0 = Math.max(0, Math.floor(Math.min(Y[a], Y[b], Y[c]) - by)), v1 = Math.min(bh - 1, Math.ceil(Math.max(Y[a], Y[b], Y[c]) - by));
@@ -217,10 +217,11 @@ export function shapeOf({ P }, w, h) {
   polygon(ring(LIPS, 1.02), bw, bh, (i, k) => { lips[i] = k; }); polygon(ring(MOUTH), bw, bh, (i, k) => { lips[i] = Math.max(0, lips[i] - k); });
   polygon(ring(MOUTH, 1.12), bw, bh, (i, k) => { mouth[i] = k; });
   const mark = (i, k) => { features[i] = Math.max(features[i], k); };
-  polygon(ring(LIPS, 1.2), bw, bh, mark); for (const e of EYES) polygon(ring(e, 1.9), bw, bh, mark); for (const e of BROWS) polygon(ring(e, 1.3), bw, bh, mark);
+  polygon(ring(LIPS, 1.2), bw, bh, mark); for (const e of EYES) polygon(ring(e, 1.9), bw, bh, mark); for (const e of BROWS) { polygon(ring(e, 1.3), bw, bh, mark); polygon(ring(e, 1.2), bw, bh, (i, k) => { brows[i] = Math.max(brows[i], k); }); }
   for (const e of EYES) polygon(ring(e, 1.35), bw, bh, (i, k) => { eyes[i] = Math.max(eyes[i], k); });
+  for (const at of [ring(EYES[0], 1.6), ring(EYES[1], 1.6), ring(LIPS, 1.08)]) polygon(at, bw, bh, (i, k) => { traits[i] = Math.max(traits[i], k); });
   let front = 0, all = 0; for (let i = 0; i < bw * bh; i++) if (inside[i]) { front += D[i * 3 + 2]; all++; }
-  return { x: bx, y: by, w: bw, h: bh, size, inside, D, lips, mouth, features, eyes, tone, front: front / Math.max(all, 1) };      // front: 0.8 = looks at the camera, below 0.5: seen from the side
+  return { x: bx, y: by, w: bw, h: bh, size, inside, D, lips, mouth, features, eyes, brows, traits, tone, front: front / Math.max(all, 1) };      // front: 0.8 = looks at the camera, below 0.5: seen from the side
 }
 
 /**

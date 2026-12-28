@@ -84,10 +84,16 @@ void main(){
     // Pores and drops that glitter are dots. Anything that goes on in some direction (a hair, an edge) has two
     // neighbours that are as bright, and a jewel or the light in an eye stands out much more.
     if(uSmooth*skin > 0.05){
-      float open = 0.0, here = dot(res, LUMA), q = 0.17*uRadius;
-      for(int i=0;i<4;i++){ vec2 d = vec2(cos(0.7853981634*float(i)), sin(0.7853981634*float(i)))*q*uPx*uCrop.zw; open = max(open, min(dot(textureLod(uSrc, s+d, 0.5).rgb, LUMA), dot(textureLod(uSrc, s-d, 0.5).rgb, LUMA))); }
-      float over = max(here - open, 0.0);
-      res *= 1.0 - min(2.2*uSmooth, 0.85)*smoothstep(0.35, 0.85, skin)*(1.0 - smoothstep(0.16, 0.32, over))*(1.0 - smoothstep(0.5, 1.0, over/max(open, 0.02)))*over/max(here, 0.02);
+      float open = 0.0, low = 1.0, high = 0.0, here = dot(res, LUMA), q = 0.17*uRadius, clean = min(2.2*uSmooth, 0.85)*smoothstep(0.35, 0.85, skin);
+      for(int i=0;i<4;i++){
+        vec2 d = vec2(cos(0.7853981634*float(i)), sin(0.7853981634*float(i)))*q*uPx*uCrop.zw, n = max(0.7, 1.2/q)*d, l = vec2(dot(textureLod(uSrc, s+n, 0.0).rgb, LUMA), dot(textureLod(uSrc, s-n, 0.0).rgb, LUMA));
+        open = max(open, min(dot(textureLod(uSrc, s+d, 0.5).rgb, LUMA), dot(textureLod(uSrc, s-d, 0.5).rgb, LUMA)));
+        low = min(low, min(l.x, l.y)); high = max(high, max(l.x, l.y));
+      }
+      float over = max(here - open, 0.0), under = max(low - here, 0.0);
+      res *= 1.0 - clean*(1.0 - smoothstep(0.16, 0.32, over))*(1.0 - smoothstep(0.5, 1.0, over/max(open, 0.02)))*over/max(here, 0.02);
+      // Dark dots go as well where all around is even: pores, stray hair, dust. A beard is never even, and a mole is larger or much darker.
+      res *= 1.0 + clean*(1.0 - smoothstep(0.7, 2.0, (high - low)/max(under, 0.004)))*(1.0 - smoothstep(0.14, 0.32, under/max(low, 0.02)))*under/max(here, 0.02);
     }
   }
   // Skies and walls are stored in steps of 1/255. Darkening them pulls the steps
@@ -199,9 +205,9 @@ float relight(float L, float person, float skin, float hair, float rich, Spot at
   subj += known*uMould*at.face.r*(at.face.r < 0.0 ? 0.75 : 1.0)*(1.0 - 0.7*hair);
   subj += (0.3 + 0.7*guess)*uForm*skin*form*(form > 0.0 ? 1.0 : 0.7);
   subj -= 0.45*known*skin*max(subj, 0.0)*smoothstep(0.35, 0.90, -form)*(1.0 - at.face.b);      // brows, lashes, nostrils swallow the light
-  float gloss = uSheen*skin*smoothstep(-0.20, 0.70, form)*mix(smoothstep(uDome.y - 0.35, uDome.y, at.marks.g), at.face.a, known);     // forehead, nose, cheekbones, shoulders catch it. A gentle slope: a steep one turns soft shading into pale patches
-  gloss *= 1.0 - smoothstep(0.45, 1.40, own + subj - usual + log(1.0 - exp(min(at.map.y, -0.02))));      // what shines already needs no more: beyond that it is a white patch
-  subj += mix(0.57, 1.40, known)*gloss + uSheen*clamp(hp*8.0, 0.0, 0.6)*mix(0.7 - 0.25*hair, 0.7, skin);
+  float gloss = uSheen*skin*mix(0.30, 1.0, smoothstep(-0.50, 1.10, form))*mix(smoothstep(uDome.y - 0.35, uDome.y, at.marks.g), at.face.a, known);     // forehead, nose, cheekbones, shoulders catch it
+  gloss *= 1.0 - smoothstep(-0.40, 1.90, own + subj - usual + log(1.0 - exp(min(at.map.y, -0.02))));      // what shines already needs less. Both have gentle slopes: steep ones turn a soft shine into a flat patch with an edge
+  subj += mix(0.57, 1.05, known)*gloss + uSheen*clamp(hp*8.0, 0.0, 0.6)*mix(0.7 - 0.25*hair, 0.7, skin);
   float m = exp(-uDrop), back = log(mix(m, max(exp(uLift), m), uSpill*max(at.map.z, 0.0)));
   if(back < 0.0) back *= 1.0 - max(max(uLamps*at.marks.r, uHold*at.pale*smoothstep(0.68, 0.94, L)), uAiry*max(-at.map.z, 0.0));      // a lamp is far brighter than it looks: it stays bright. White walls stay white, and a sunny day stays sunny
   float x = own + mix(back, subj, person) + uEv;
@@ -285,6 +291,7 @@ uniform vec2 uLod;
 // unless it was so in the photo. A mask is never right to the pixel, and light that ends a little
 // too late or too soon would draw a line around people. uDone: this picture, small, with the person
 // in its alpha. uReach: how far to look, in pixels. uLod: which size of it, and of the photo, shows that much.
+const vec4 CRISPER = vec4(-0.2, 0.25, 0.7, 1.4);      // sharpening: behind people, clothes and hair, skin, eyes and lips. A calm background makes a face look sharp
 float ln(vec3 c){ return log(pow(dot(c, LUMA), 2.2) + 0.0012)/3.0; }      // of the lightness
 float vivid(vec3 c){ float y = dot(c, LUMA); return length(c - y)/max(y, 0.06); }
 vec3 outlined(vec3 c, float who){
@@ -303,7 +310,8 @@ vec3 outlined(vec3 c, float who){
   vec3 before = textureLod(uImg, vUv, 0.0).rgb; float l = ln(c), was = ln(before), sure = clamp(min(k.x, k.y)/0.08, 0.0, 1.0);
   // A pixel on the outline has some of both sides in it. How much, the photo tells; it gets the same share of what they have become.
   vec4 y = exp(3.0*sum); float gap = y.w - y.y, part = clamp((exp(3.0*was) - y.y)/(abs(gap) > 0.0001 ? gap : 0.0001), 0.0, 1.0), both = log(mix(y.x, y.z, part))/3.0, clear = smoothstep(0.08, 0.20, abs(sum.w - sum.y));
-  float hi = mix(max(sum.x, sum.z), both, clear) + 0.02 + max(was - max(sum.y, sum.w) - 0.02, 0.0), lo = mix(min(sum.x, sum.z), both, clear) - 0.05 - 1.2*max(min(sum.y, sum.w) - was, 0.0);
+  float rim = max(was - max(sum.y, sum.w) - 0.02, 0.0);      // light on the outline that the photo has: it stays, but is not lit once more
+  float top = mix(max(sum.x, sum.z), both, clear) + 0.02, hi = max(top + 0.3*rim, min(top + rim, was + 0.03)), lo = mix(min(sum.x, sum.z), both, clear) - 0.05 - 1.2*max(min(sum.y, sum.w) - was, 0.0);
   float to = sure*(clamp(l, lo, hi) - l);
   if(abs(to) > 0.0005) c = pow(max((pow(c, vec3(2.2)) + 0.0012)*exp(3.0*to) - 0.0012, 0.0), vec3(1.0/2.2));
   // Nor is it more colourful than both of them: half corrected skin would be an orange line.
@@ -337,7 +345,7 @@ void main(){
   float plain = (1.0-skin)*(1.0-hair)*(1.0 - smoothstep(0.022, 0.050, grey))*smoothstep(0.25, 0.50, bare.x);
   if(plain > 0.0){ vec2 way = bare.yz/max(length(bare.yz), 1e-5); lab.yz = mix(lab.yz, way*clamp(dot(lab.yz, way), 0.0, grey*lab.x), plain); }
   float L0 = max(lab.x, 0.004);
-  float Ld = max(L0 + uSharp*mix(mix(1.0, 0.75, person), 0.55, skin)*fine + uClarity*mix(mix(1.0, 0.45, min(uDrop, 1.0))*(1.0 - 0.8*min(sky, 1.0)), mix(1.0, 0.5, skin), person)*mid*(1.0 - 0.8*smoothstep(0.04, 0.13, abs(mid))), 0.0);   // texture, not outlines: no halos. Clouds stay soft
+  float Ld = max(L0 + uSharp*mix(mix(CRISPER.x, CRISPER.y, person), mix(CRISPER.z, CRISPER.w, max(at.face.a, at.face.b)), max(skin, max(at.face.a, at.face.b)))*fine + uClarity*mix(mix(1.0, 0.45, min(uDrop, 1.0))*(1.0 - 0.8*min(sky, 1.0)), mix(1.0, 0.5, skin), person)*mid*(1.0 - 0.8*smoothstep(0.04, 0.13, abs(mid))), 0.0);   // texture, not outlines: no halos. Clouds stay soft
   float form = clamp(3.0*log(L0) + 2.2*log((wide+0.01)/(l0+0.01)) - uBase - at.marks.a - at.map.x, -0.9, 0.9);
   float rich = hair*max(smoothstep(0.07, 0.17, length(lab.yz)/max(L0, 0.05))*smoothstep(0.08, 0.18, L0), at.blond*smoothstep(0.03, 0.12, L0));      // the colour of black is noise
   float L = relight(Ld, person, skin, hair, rich, at, form, max(mid, 0.0));
@@ -469,14 +477,15 @@ void main(){
     if(to.x > 0.0) to.x *= (1.0 - who*smoothstep(0.80, 0.95, l.x))*(1.0 - 0.6*skin*smoothstep(0.25, 0.85, form));      // teeth, a shiny forehead: more light would only wash them out
     float strand = clamp((fine + mid)/max(l0, 0.12), -0.5, 0.5);
     to.x += 0.3*uCalmed*hair*(1.0-skin)*strand*(1.0 - smoothstep(0.10, 0.35, abs(strand)));      // hard light shows single strands. In the sun they show already
+    to.x -= uCalmed*skin*(1.0 - at.face.b)*smoothstep(0.05, 0.40, to.x)*0.6*clamp((l0-l1)/max(l0, 0.05), -0.05, 0.05);      // more light shows the grain of a dark photo too
     float x = l.x*exp(to.x);
     rgb = fromLab(vec3(x, (l.yz/l.x + 0.5*to.yz)*x)) - 0.0012;
   }
   if(uShine > 0.0 && skin > 0.55){      // the flash mirrored in the skin: small soft spots, with the colour of the skin and with its pores
     rgb = clamp(rgb, 0.0, 1.0); const vec3 Y = vec3(0.2126, 0.7152, 0.0722);
     float fine = clamp(log((dot(toLin(px.rgb), Y) + 0.01)/(dot(toLin(textureLod(uImg, vUv, uShineLod).rgb), Y) + 0.01)), -0.35, 0.35), base = (dot(rgb, Y) + 0.01)*exp(-fine);
-    float gloss = min(uShine*texture(uShineMap, s).r*clamp((skin - 0.55)/0.35, 0.0, 1.0)*clamp(exp(4.0*fine), 0.35, 2.2)*clamp(base/0.22, 0.3, 1.2)*mix(0.6, 1.0, smoothstep(0.015, 0.06, dot(toLin(textureLod(uImg, vUv, uShineLod).rgb), Y))), 0.92);      // less in the dark: noise has no pores
-    rgb = 1.0 - (1.0-rgb)*(1.0 - gloss*(0.38 + 0.62*rgb/max(max(rgb.r, max(rgb.g, rgb.b)), 0.001)));
+    float gloss = min(uShine*texture(uShineMap, s).r*clamp((skin - 0.55)/0.35, 0.0, 1.0)*clamp(exp(3.0*fine), 0.4, 1.8)*clamp(base/0.22, 0.3, 1.2)*mix(0.6, 1.0, smoothstep(0.015, 0.06, dot(toLin(textureLod(uImg, vUv, uShineLod).rgb), Y))), 0.92);      // less in the dark: noise has no pores
+    rgb = 1.0 - (1.0-rgb)*(1.0 - gloss*mix(vec3(mix(0.10, 0.28, smoothstep(0.10, 0.40, base))), vec3(1.0), rgb/max(max(rgb.r, max(rgb.g, rgb.b)), 0.001)));
   }
   vec3 c = toGam(clamp(rgb, 0.0, 1.0));
   if(uReach > 0.0) c = outlined(c, who);
