@@ -347,7 +347,11 @@ export class CameraView {
       const ow = Math.max(2, Math.round(crop.w * w * up)), oh = Math.max(2, Math.round(crop.h * h * up));
       if (!(await this.app.reader.soon()) && params.flash > 0 && !this.warned) { this.warned = true; toast(this.app.reader.excuse, 5000); }
       const scene = await this.app.reader.read(src, w, h, { aim: this.aimIn(crop, set) });
-      const photo = await this.engine.develop(src, w, h, scene, params, ow, oh, { crop, mirror: set.mirror });
+      // The photo shows at once. The light of the flash takes a moment longer.
+      const view = { crop, mirror: set.mirror };
+      this.engine.setSource(src, w, h, scene);
+      if (this.engine.render(params, this.canvas.width, this.canvas.height, view)) this.ctx.drawImage(this.engine.canvas, 0, 0);
+      const photo = await this.engine.develop(src, w, h, scene, params, ow, oh, view);
       if (stamp) drawDateStamp(photo.getContext('2d'), ow, oh);
 
       // Image review, like the camera's LCD after a shot.

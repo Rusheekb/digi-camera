@@ -1,0 +1,47 @@
+// Small helpers for numbers and maps, shared by everything that looks at a photo.
+// No DOM, no WebGL: runs in the worker and in Node.
+
+export const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
+export const mix = (a, b, t) => a + (b - a) * t;
+// 0 at a, 1 at b, smooth in between. Also downhill, with a > b.
+export const ramp = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+// sRGB bytes as linear light.
+export const LINEAR = Float32Array.from({ length: 256 }, (_, i) => { const c = i / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+
+// Box blur by running sums, `passes` times (three passes are close to a gaussian).
+let spare = new Float32Array(0);
+export function blur(src, w, h, r, passes = 3, out = new Float32Array(src.length)) {
+  r = Math.max(1, Math.round(r));
+  if (spare.length < src.length) spare = new Float32Array(src.length);
+  const tmp = spare, acc = new Float64Array(w), k = 1 / (2 * r + 1), left = Math.min(r, w), right = Math.max(w - r - 1, 0);
+  let a = src;
+  for (let p = 0; p < passes; p++) {
+    for (let y = 0; y < h; y++) {                                  // rows: the start, the middle, the end
+      const o = y * w, first = a[o], last = a[o + w - 1]; let s = first * (r + 1), x = 0;
+      for (let i = 1; i <= r; i++) s += i < w ? a[o + i] : last;
+      for (const to = Math.min(left, right); x < to; x++) { tmp[o + x] = s * k; s += a[o + x + r + 1] - first; }
+      for (; x < right; x++) { tmp[o + x] = s * k; s += a[o + x + r + 1] - a[o + x - r]; }
+      for (; x < w; x++) { tmp[o + x] = s * k; s += last - (x < r ? first : a[o + x - r]); }
+    }
+    for (let x = 0; x < w; x++) acc[x] = tmp[x] * (r + 1);         // columns, a whole row at a time
+    for (let y = 1; y <= r; y++) { const o = Math.min(y, h - 1) * w; for (let x = 0; x < w; x++) acc[x] += tmp[o + x]; }
+    for (let y = 0; y < h; y++) {
+      const o = y * w, i = Math.min(y + r + 1, h - 1) * w, d = Math.max(y - r, 0) * w;
+      for (let x = 0; x < w; x++) { const s = acc[x]; out[o + x] = s * k; acc[x] = s + tmp[i + x] - tmp[d + x]; }
+    }
+    a = out;
+  }
+  return out;
+}
+
+// 32-bit to 16-bit floats, the format the maps are stored in on the GPU.
+const F32 = new Float32Array(1), U32 = new Uint32Array(F32.buffer);
+export function half(src) {
+  const out = new Uint16Array(src.length);
+  for (let i = 0; i < src.length; i++) {
+    F32[0] = src[i]; const x = U32[0], sign = (x >>> 16) & 0x8000, e = ((x >>> 23) & 0xff) - 112, m = x & 0x7fffff;
+    out[i] = e >= 31 ? sign | 0x7bff : e > 0 ? sign | (e << 10) | (m >>> 13) : e < -10 ? sign : sign | ((m | 0x800000) >>> (14 - e));
+  }
+  return out;
+}

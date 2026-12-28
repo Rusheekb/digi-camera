@@ -8,10 +8,10 @@ let failed = false;
 try {
   const { page, errors } = await app.open({ path: '#convert' });
   await page.evaluate(async () => {
-    const [{ analyse, CLASSES }, { lookParams }, { Engine }] = await Promise.all(['scene', 'looks', 'engine'].map((f) => import(`/js/${f}.js`)));
+    const [{ analyse, CLASSES }, { lookParams }, { Engine }, { correction }] = await Promise.all(['scene', 'looks', 'engine', 'blend'].map((f) => import(`/js/${f}.js`)));
     const engine = new Engine();
     // draw(x, y) in 0..1 gives a colour; classes(x, y) says what is there: 0 background, 1 hair, 2 body, 3 face, 4 clothes, or a mixture [[class, share], ...].
-    window.shoot = async (draw, classes, look, over = {}, { w = 300, h = 400, place = null, known = false, change = null } = {}) => {
+    window.shoot = async (draw, classes, look, over = {}, { w = 300, h = 400, place = null, known = false, change = null, helper = null, again = false } = {}) => {
       const c = document.createElement('canvas'); c.width = w; c.height = h;
       const g = c.getContext('2d'), im = g.createImageData(w, h), data = new Uint8Array(w * h * CLASSES);
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -19,9 +19,13 @@ try {
         const k = classes(u, v); for (const [n, share] of Array.isArray(k) ? k : [[k, 1]]) data[i * CLASSES + n] = 255 * share;
       }
       g.putImageData(im, 0, 0);
-      const scene = analyse(im.data, w, h, { seg: { w, h, data, box: { x: 0, y: 0, w: 1, h: 1 } }, place });
+      const box = { x: 0, y: 0, w: 1, h: 1 }, read = (form) => analyse(im.data, w, h, { seg: { w, h, data, box }, place, form }), scene = read(null);
+      if (again) {      // the second look: people are flat, face the camera, and have a sky far behind them
+        const N = 160, m = Float32Array.from({ length: N * N }, (_, i) => (classes((i % N + 0.5) / N, (Math.floor(i / N) + 0.5) / N) ? 1 : 0)), form = [{ w: N, h: N, box, n: Float32Array.from({ length: N * N * 3 }, (_, i) => (i % 3 === 2 ? 1 : 0)), m, d: m.map((x) => 1.5 - 1.5 * x), s: m.map((x) => 1 - x) }];
+        helper = { more: 1, second: async () => read(form), calm: async (job) => correction(job) };
+      }
       if (known) scene.face = Uint8Array.from({ length: w * h * 4 }, (_, i) => [128, data[(i >> 2) * CLASSES + 3], 128, 0][i % 4]);      // as if the shape of the face were known
-      change?.(scene, w);
+      change?.(scene, w); engine.helper = helper; scene.id = `${look} ${Math.random()}`;
       const out = await engine.develop(c, w, h, scene, { ...lookParams(look), ...over, seed: 1 }, w, h, {});
       return { before: im.data, after: out.getContext('2d').getImageData(0, 0, w, h).data, w, h, lift: engine.plan.lift };
     };
@@ -219,6 +223,37 @@ try {
   });
   for (const o of leaves) assert.ok(o.from - o.to < 9, `${o.look}, ${o.place}: leaves of ${o.leaf} turn from ${o.from.toFixed(0)} to ${o.to.toFixed(0)} degrees, towards orange`);
 
+  // A piece of wall that was taken for skin or hair gets light, and has a border. calm.js takes that away. The outline of the person and the light on the face stay.
+  const borders = await page.evaluate(async () => {
+    const { correction } = await import('/js/blend.js'), calm = { more: 1, second: async () => null, calm: async (job) => correction(job) }, res = [];
+    for (const [look, what] of [['g7x', 1], ['g7x', 2], ['night', 1]]) {
+      const wrong = (u, v) => (Math.abs(u - 0.90) < 0.07 && Math.abs(v - 0.30) < 0.12 ? what : person(u, v));
+      const [without, now] = [await one(null), await one(calm)]; res.push({ look, what, without, now });
+      async function one(helper) {
+        const r = await shoot((u, v) => { const c = person(u, v); return c === 3 ? [150, 105, 85] : c ? [60, 60, 80] : [118, 112, 108]; }, wrong, look, {}, { helper }), at = (x, y) => lum(r.after, y * r.w + x);
+        return { wall: Math.max(Math.abs(at(270, 120) - at(270, 200)), Math.abs(at(262, 120) - at(236, 120))), outline: at(252, 330) - at(230, 330), face: at(150, 136) };
+      }
+    }
+    return res;
+  });
+  for (const { look, what, without, now } of borders) {
+    assert.ok(without.wall > 20 && now.wall < 0.15 * without.wall, `${look}, wall taken for ${what === 1 ? 'hair' : 'skin'}: its border goes from ${without.wall.toFixed(0)} to ${now.wall.toFixed(1)}`);
+    assert.ok(Math.abs(now.outline - without.outline) < 8 && Math.abs(now.face - without.face) < 8, `${look}: outline ${without.outline.toFixed(0)} to ${now.outline.toFixed(0)}, face ${without.face.toFixed(0)} to ${now.face.toFixed(0)}`);
+  }
+
+  // A dark person in front of an evening sky, with a soft outline that the map puts a little outside or inside: no pale and no orange line around them.
+  const lines = await page.evaluate(async () => {
+    const res = [], w = 600, h = 800;
+    for (const wider of [0.985, 1, 1.015]) {
+      const body = (u, v) => { const c = person(u, v); return c === 4 ? 2 : c; }, soft = (u, v) => [-1.5, -0.5, 0.5, 1.5].map((d) => { const c = body(u + d / w, v); return c === 1 ? [26, 20, 20] : c ? [74, 48, 44] : [236, 168, 96]; }).reduce((a, b) => a.map((x, i) => x + b[i] / 4), [0, 0, 0]);
+      const r = await shoot(soft, (u, v) => body(0.5 + (u - 0.5) / wider, v), 'g7x', {}, { w, h, again: true }), at = (x) => colour(r.after, 600 * w + x), sides = [at(90), at(160)];
+      let bright = 0, loud = 0; for (let x = 108; x < 134; x++) { const c = at(x); bright = Math.max(bright, c.light - Math.max(...sides.map((q) => q.light))); loud = Math.max(loud, c.much - Math.max(...sides.map((q) => q.much))); }
+      res.push({ wider, bright, loud, lift: sides[1].light });
+    }
+    return res;
+  });
+  for (const { wider, bright, loud, lift } of lines) assert.ok(lift > 0.4 && bright < 0.028 && loud < 0.02, `a map ${wider} times as wide: the outline is ${bright.toFixed(3)} brighter and ${loud.toFixed(3)} more colourful than what is beside it (skin ${lift.toFixed(2)})`);
+
   // Leaves are detail, not noise. Noise on top of them is noise.
   const noise = await page.evaluate(async () => {
     const { noiseOf } = await import('/js/engine.js'), w = 960, h = 720; let state = 7;
@@ -233,6 +268,6 @@ try {
   assert.ok(noise.clean < 0.006 && noise.noisy > 0.010 && noise.noisy < 0.022, `noise in a picture of leaves: ${noise.clean.toFixed(4)}, with noise of 0.015 added: ${noise.noisy.toFixed(4)}`);
 
   assert.deepEqual(errors, [], 'no console errors');
-  console.log(`render test passed (shine: ${(100 * shine.dip).toFixed(0)}% ${(100 * shine.pale).toFixed(0)}%, strength 0: ${still.toFixed(2)}, blots: ${blots.toFixed(1)}, steps: ${steps.most.toFixed(2)} / ${steps.mean.toFixed(2)}, haze: ${haze.toFixed(1)}, paint: ${paint.map((o) => `${o.turned.toFixed(0)} degrees ${(100 * o.left).toFixed(0)}%`).join(', ')}, nose: ${nose.turned.toFixed(0)} degrees, ${(100 * nose.left).toFixed(0)}%, cloth: ${Math.max(...cloth.map((o) => o.step)).toFixed(1)} / ${Math.max(...cloth.map((o) => o.back)).toFixed(1)}, stripes: ${(100 * Math.min(...stripes.map((o) => o.left))).toFixed(0)}%, strong colours: ${Math.max(...edges.map((o) => o.fall)).toFixed(1)}, clothes: ${Math.max(...dress.map((o) => o.turned)).toFixed(0)} degrees, ${(100 * Math.min(...dress.map((o) => o.left))).toFixed(0)}%, dots: ${(100 * dots).toFixed(2)}%, street: ${street.map((o) => o.now.toFixed(0)).join(' ')}, leaves: ${Math.max(...leaves.map((o) => o.from - o.to)).toFixed(1)} degrees, noise: ${noise.clean.toFixed(4)} / ${noise.noisy.toFixed(4)})`);
+  console.log(`render test passed (outline: ${Math.max(...lines.map((o) => o.bright)).toFixed(3)} ${Math.max(...lines.map((o) => o.loud)).toFixed(3)}, borders: ${borders.map((b) => `${b.without.wall.toFixed(0)} to ${b.now.wall.toFixed(0)}`).join(', ')}, shine: ${(100 * shine.dip).toFixed(0)}% ${(100 * shine.pale).toFixed(0)}%, strength 0: ${still.toFixed(2)}, blots: ${blots.toFixed(1)}, steps: ${steps.most.toFixed(2)} / ${steps.mean.toFixed(2)}, haze: ${haze.toFixed(1)}, paint: ${paint.map((o) => `${o.turned.toFixed(0)} degrees ${(100 * o.left).toFixed(0)}%`).join(', ')}, nose: ${nose.turned.toFixed(0)} degrees, ${(100 * nose.left).toFixed(0)}%, cloth: ${Math.max(...cloth.map((o) => o.step)).toFixed(1)} / ${Math.max(...cloth.map((o) => o.back)).toFixed(1)}, stripes: ${(100 * Math.min(...stripes.map((o) => o.left))).toFixed(0)}%, strong colours: ${Math.max(...edges.map((o) => o.fall)).toFixed(1)}, clothes: ${Math.max(...dress.map((o) => o.turned)).toFixed(0)} degrees, ${(100 * Math.min(...dress.map((o) => o.left))).toFixed(0)}%, dots: ${(100 * dots).toFixed(2)}%, street: ${street.map((o) => o.now.toFixed(0)).join(' ')}, leaves: ${Math.max(...leaves.map((o) => o.from - o.to)).toFixed(1)} degrees, noise: ${noise.clean.toFixed(4)} / ${noise.noisy.toFixed(4)})`);
 } catch (e) { failed = true; console.error(e); } finally { await app.close(); }
 process.exit(failed ? 1 : 0);

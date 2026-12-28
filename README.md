@@ -2,7 +2,7 @@
 
 The photo everyone posts from a Canon PowerShot G7 X is two steps: a flash shot, then an edit. digi does both in one tap, on photos you take now or already have.
 
-It lights the person like a flash would, takes the background a step darker, removes colour casts and gives skin a clean, natural glow. Whites stay white, blacks stay black, and nothing gets a vintage tint.
+It lights the person like a flash would, so that the light follows the shape of face and body, takes the background a step darker, removes colour casts and gives skin a clean, natural glow. Whites stay white, blacks stay black, and nothing gets a vintage tint.
 
 It works best on photos with people in them. Food, pets and places get the edit without the flash.
 
@@ -10,7 +10,7 @@ It works best on photos with people in them. Food, pets and places get the edit 
 - **Convert**: pick photos you already have. Six looks, thirteen sliders, hold to compare, tap something to put the flash on it, save one photo or a whole batch at full resolution (up to 4096 px).
 - **Roll**: everything you shoot or convert, stored on the device.
 
-Everything runs in the browser on your device. Photos are never uploaded and nothing is reported anywhere. The first visit downloads 6 MB that find people and faces. After that it works offline, and it installs to the home screen.
+Everything runs in the browser on your device. Photos are never uploaded and nothing is reported anywhere. The first visit downloads 11 MB that find people and faces and read their shape. After that it works offline, and it installs to the home screen.
 
 What the look is, why people love it, and how that became code: [docs/RESEARCH.md](docs/RESEARCH.md).
 
@@ -29,7 +29,7 @@ On a phone, use the browser's *Add to Home Screen* to install it.
 **Updates.** When you publish a change, people who already have the app get it by themselves. It is fetched in the background as a whole and used from the next start. If it arrives within the first minute and nothing has been tapped yet, the app restarts itself with it at once. Two things to remember when you change files:
 
 - A new file the app needs goes into the list `SHELL` in [`sw.js`](sw.js).
-- A changed network needs its new size in `FILES` in [`js/segment.js`](js/segment.js). If the size stays the same, give the network cache a new name instead (the same one for `CACHE` in `js/segment.js` and `MODEL` in `sw.js`), or people keep the old file.
+- A changed network needs its new size in `FILES` or `MORE` in [`js/segment.js`](js/segment.js). If the size stays the same, give the network cache a new name instead (the same one for `CACHE` in `js/segment.js` and `MODEL` in `sw.js`), or people keep the old file.
 
 ## Looks
 
@@ -49,12 +49,13 @@ All looks are plain sets of numbers in [`js/looks.js`](js/looks.js). Add your ow
 ## How it works
 
 1. **Read** ([`js/scene.js`](js/scene.js), in a background thread): one small neural network finds the people, their skin, hair and clothes, and whether the photo was taken indoors, at night, at golden hour or in daylight. Two more ([`js/faces.js`](js/faces.js)) find each face and its shape. From that and the photo itself, digi works out the colour of the light, how bright each face is, and where the sky and the lamps are.
-2. **Clean** ([`js/engine.js`](js/engine.js), [`js/shaders.js`](js/shaders.js)): noise is measured on the full-size photo, once for the person and once for the rest, and removed by that amount. Skin is smoothed, edges are left alone.
+2. **Clean** ([`js/engine.js`](js/engine.js), [`js/shaders.js`](js/shaders.js)): noise is measured on the full-size photo, once for the person and once for the rest, and removed by that amount. Skin is smoothed and glittering pores are toned down, edges are left alone.
 3. **Light**: the background is under-exposed and the person topped up with flash, the way the camera does it. Dull faces gain a lot, bright ones hardly change. On a face the light follows its shape, so forehead, nose and cheekbones catch it.
 4. **Colour**: white balance for the person and the room separately, natural skin, fresh lips, deeper greens and blues. Vivid clothes keep their colour, however much light they get.
 5. **Finish**: true black and white, contrast, sharpening.
+6. **A second look**, a moment later: one more network ([`js/shape.js`](js/shape.js)) tells which way every part of a person faces and how far away everything is. From that digi works out what a flash next to the lens would do here ([`js/light.js`](js/light.js), [`js/relight.js`](js/relight.js)). The picture gets from it what it lacks ([`js/blend.js`](js/blend.js)): more light on skin that is still too dark, softer shadows, whiter white clothes, a darker room. Small highlights are added where skin looks into the flash ([`js/shine.js`](js/shine.js)), and borders in the light that the photo does not have are smoothed away ([`js/calm.js`](js/calm.js)).
 
-Steps 2 to 5 run on the graphics chip (WebGL 2) at full resolution. The viewfinder uses the same steps on a smaller picture, but skips step 2 and reads the scene more roughly, so that it keeps up.
+Steps 2 to 5 run on the graphics chip (WebGL 2) at full resolution. Step 6 is worked out in the background on a small copy, and the picture on the screen changes when it is ready. A saved photo always waits for it. The viewfinder uses steps 1 and 3 to 5 on a smaller picture and reads the scene more roughly, so that it keeps up.
 
 The networks and the engine that runs them are in [`model/`](model/README.md): where they come from, their licence, how exact and how fast they are. They find faces. They do not recognise anyone.
 
@@ -72,13 +73,14 @@ The networks and the engine that runs them are in [`model/`](model/README.md): w
 npm test
 ```
 
-Needs [Playwright](https://playwright.dev) (`npm install`, then `npx playwright install chromium`) and takes about four minutes. It runs four scripts, which also work on their own with `node tests/<name>.mjs`:
+Needs [Playwright](https://playwright.dev) (`npm install`, then `npx playwright install chromium`) and takes about seven minutes. It runs five scripts, which also work on their own with `node tests/<name>.mjs`:
 
 - `scene`: how photos are read and what is planned for them, without a browser
-- `render`: pictures whose result is known in advance: no change at strength 0, no steps in skies, no blots, no dark dots, a red dress stays red
+- `light`: the second look: no marks on walls, teeth stay white, no haze around a phone in front of the sky, faces shine in the right places, without a browser
+- `render`: pictures whose result is known in advance: no change at strength 0, no steps in skies, no blots, no dark dots, a red dress stays red, a piece of wall that was taken for hair gets no border
 - `smoke`: the whole app with a fake camera: take photos, convert some, save. Screenshots land in `tests/out/`
 - `robust`: what goes wrong on real phones: lost connection, full storage, a camera that is taken away, half an update
 
 ---
 
-digi is an independent project. It is not affiliated with or endorsed by Canon; "Canon", "PowerShot" and "G7 X" are trademarks of Canon Inc., used here only to describe the style being referenced. The three networks that find people and faces are from Google's MediaPipe, under the Apache License 2.0, see [model/README.md](model/README.md).
+digi is an independent project. It is not affiliated with or endorsed by Canon; "Canon", "PowerShot" and "G7 X" are trademarks of Canon Inc., used here only to describe the style being referenced. The three networks that find people and faces are from Google's MediaPipe, under the Apache License 2.0. The one that reads shapes was trained for digi. See [model/README.md](model/README.md).

@@ -150,6 +150,16 @@ export class EditorView {
         // Unless it has been opened meanwhile. (Not "ready" here: readAgain() makes that one wait for this queue.)
         if (!it.turn) it.ready = this.queue = this.queue.then(() => (it.turn ? it.reading : this.read(it)));
       }
+      this.ahead(added);
+    }
+  }
+
+  // When all of them have been read: the second look at those that will be opened next.
+  async ahead(items) {
+    const last = this.queue, { reader } = this.app; await last;
+    for (const it of items) {
+      if (this.queue !== last || this.saving) return;      // there is something better to do
+      if (it.preview && it.scene && it.scene.second === undefined && reader.more === 1) await (it.scene.second = reader.second(it.preview, it.preview.width, it.preview.height, it.scene));
     }
   }
 
@@ -172,6 +182,7 @@ export class EditorView {
   drop(it) {
     if (it.preview) it.preview.width = it.preview.height = 0;      // frees the memory now, not some time later
     it.preview = null;
+    if (it.scene) it.scene.calm = it.scene.second = undefined;      // as large as a preview, and made again when they are needed
   }
 
   // Find the people and the light in a photo. The photo shows as it is until
@@ -258,7 +269,8 @@ export class EditorView {
     if (this.comparing) text = 'ORIGINAL';
     else if (it?.failed) text = 'COULDN\'T READ THIS PHOTO';
     else if (it && !it.scene) text = reader.state === 'loading' ? `GETTING READY ${Math.round(reader.progress * 100)}%` : 'READING THE LIGHT…';
-    else if (it && !it.scene.hasPerson) text = 'NO PERSON: TAP TO AIM THE FLASH';
+    else if (it && this.settling && !it.scene.calm) text = reader.more < 1 && it.scene.people ? `SETTING THE LIGHT ${Math.round(reader.more * 100)}%` : 'SETTING THE LIGHT…';
+    else if (it && !it.scene.hasPerson && !it.scene.second?.hasPerson) text = 'NO PERSON: TAP TO AIM THE FLASH';
     const el = $('#edBadge');
     el.textContent = text;
     el.hidden = !text;
@@ -305,6 +317,18 @@ export class EditorView {
     if (!this.engine.render({ ...this.params, seed: 7 }, W, H, { crop })) return;      // no GPU at the moment: again when it is back
     this.ctx.drawImage(this.engine.canvas, 0, 0);
     if (this.stamp) drawDateStamp(this.ctx, W, H);
+    this.settle(it, p);
+  }
+
+  // The last touch for a new setting takes a moment: it comes when it is ready, one at a time.
+  async settle(it, p) {
+    if (this.settling) { this.next = true; return; }
+    this.settling = true; this.next = false; this.badge();
+    const { scene } = it; let done = false;
+    try { done = await this.engine.settle(p, p.width, p.height, scene, this.params); } catch (e) { console.warn('settle:', e.message); }
+    if (!it.preview) scene.calm = scene.second = undefined;      // dropped meanwhile
+    this.settling = false; this.badge();
+    if (done || this.next) this.renderSoon();
   }
 
   // Full-resolution version of one item, as files.
@@ -318,7 +342,7 @@ export class EditorView {
       const photo = await this.engine.develop(full, full.width, full.height, it.scene, { ...this.params, seed: Math.random() * 500 }, ow, oh, { crop });
       if (this.stamp) drawDateStamp(photo.getContext('2d'), ow, oh);
       return await encode(photo);
-    } finally { full.width = full.height = 0; }      // release the big canvas promptly
+    } finally { full.width = full.height = 0; if (!it.preview) it.scene.calm = it.scene.second = undefined; }      // release the big canvas promptly
   }
 
   async save() {

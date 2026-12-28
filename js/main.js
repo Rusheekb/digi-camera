@@ -42,9 +42,10 @@ try {
 
 if (app.engine) {
   app.engine.onrestore = () => app.views.convert.renderSoon();
-  app.reader = new Reader();
+  app.engine.helper = app.reader = new Reader();
   app.reader.onchange = () => app.views.convert?.badge();
   app.reader.onready = () => app.views.convert?.readAgain();
+  app.reader.onmore = () => app.views.convert?.renderSoon();
   app.roll = new Roll(app);
   app.views.camera = new CameraView(app);
   app.views.convert = new EditorView(app);

@@ -4,7 +4,8 @@
 // arrived, it is used from the next start on. Nothing needs a version number for
 // that, but every file the app loads has to be in this list.
 const SHELL = ['index.html', 'css/app.css', 'js/main.js', 'js/engine.js', 'js/shaders.js', 'js/looks.js', 'js/scene.js', 'js/reader.js',
-  'js/worker.js', 'js/segment.js', 'js/faces.js', 'js/nn.js', 'js/camera.js', 'js/editor.js', 'js/roll.js', 'js/util.js', 'model/nn.wasm',
+  'js/worker.js', 'js/segment.js', 'js/faces.js', 'js/shape.js', 'js/light.js', 'js/relight.js', 'js/blend.js', 'js/calm.js', 'js/shine.js', 'js/maths.js', 'js/nn.js',
+  'js/camera.js', 'js/editor.js', 'js/roll.js', 'js/util.js', 'model/nn.wasm',
   'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
 const STATE = 'digi-state';      // which of the caches is in use, and which one is next
 const MODEL = 'digi-model-2';    // filled and checked by js/segment.js

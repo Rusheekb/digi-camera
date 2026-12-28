@@ -1,12 +1,11 @@
 // Finds faces and 478 points on each of them, with two small neural networks
 // (model/, see README there), and works out which way every bit of a face looks.
 // No DOM, no WebGL: runs in the worker and in Node.
+import { ramp, LINEAR as LIN } from './maths.js';
 
 const SURE = -0.85;          // raw score of the finder that is worth a closer look (30%)
 const REAL = 0.5;            // raw score of the second network: is this a face at all?
 const MOST = 8;              // faces per photo
-const ramp = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
-const LIN = Float32Array.from({ length: 256 }, (_, i) => { const c = i / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
 
 // Half-size copies of a picture, so that a crop of any size can be read quickly.
 function pyramid(rgba, w, h) {
@@ -158,8 +157,9 @@ export function signsOf(rgba, q) {
   // or when the mouth is shut or dark inside. Never a hard limit, or the light would
   // jump when somebody laughs.
   const open = ramp(-0.45, -0.15, at(inEye, 0.9) - beside), smile = teeth.length > 40 ? at(teeth, 0.85) - base : 0;
+  const free = lips ? ramp(-0.08, -0.04, lips[0] - mid[0]) : 1;      // less red than the skin: that is a cup or a microphone in front of the mouth
   return [[beside - at(inEye, 0.08), open], brow.length > 20 ? [beside - at(brow, 0.25), 1] : [0, 0], [Math.hypot(...mid), 1], ...mid.map((x) => [x, 1]), [tint(eye.filter((i) => L[i] >= white))[0], open],
-    ...(lips ? [at(lip.map((i) => L[i]), 0.5) - base, lips[0] - mid[0], lips[1] - mid[1]].map((x) => [x, 1]) : [[0, 0], [0, 0], [0, 0]]), [smile, ramp(-0.1, 0.1, smile) * ramp(40, 160, teeth.length)]];
+    ...(lips ? [at(lip.map((i) => L[i]), 0.5) - base, lips[0] - mid[0], lips[1] - mid[1]].map((x) => [x, free]) : [[0, 0], [0, 0], [0, 0]]), [smile, free * ramp(-0.1, 0.1, smile) * ramp(40, 160, teeth.length)]];
 }
 
 // How bright skin is under a flash next to the lens, by the direction it looks
@@ -200,7 +200,7 @@ export function shapeOf({ P }, w, h) {
   const size = Math.sqrt((x1 - x0) * (y1 - y0)), pad = Math.ceil(0.14 * size) + 2;
   const bx = Math.max(0, Math.floor(x0) - pad), by = Math.max(0, Math.floor(y0) - pad), bw = Math.min(w, Math.ceil(x1) + pad) - bx, bh = Math.min(h, Math.ceil(y1) + pad) - by;
   if (bw < 4 || bh < 4) return null;
-  const inside = new Float32Array(bw * bh), D = new Float32Array(bw * bh * 3), near = new Float32Array(bw * bh).fill(1e9), lips = new Float32Array(bw * bh), mouth = new Float32Array(bw * bh), features = new Float32Array(bw * bh);
+  const inside = new Float32Array(bw * bh), D = new Float32Array(bw * bh * 3), near = new Float32Array(bw * bh).fill(1e9), lips = new Float32Array(bw * bh), tone = new Float32Array(bw * bh), mouth = new Float32Array(bw * bh), features = new Float32Array(bw * bh), eyes = new Float32Array(bw * bh);
   for (let t = 0; t < MESH.length; t += 3) {
     const a = MESH[t], b = MESH[t + 1], c = MESH[t + 2], ax = X[a] - bx, ay = Y[a] - by, det = (X[b] - X[a]) * (Y[c] - Y[a]) - (X[c] - X[a]) * (Y[b] - Y[a]); if (Math.abs(det) < 1e-6) continue;
     const u0 = Math.max(0, Math.floor(Math.min(X[a], X[b], X[c]) - bx)), u1 = Math.min(bw - 1, Math.ceil(Math.max(X[a], X[b], X[c]) - bx)), v0 = Math.max(0, Math.floor(Math.min(Y[a], Y[b], Y[c]) - by)), v1 = Math.min(bh - 1, Math.ceil(Math.max(Y[a], Y[b], Y[c]) - by));
@@ -208,7 +208,7 @@ export function shapeOf({ P }, w, h) {
       const px = x + 0.5 - ax, py = y + 0.5 - ay, q = (px * (Y[c] - Y[a]) - (X[c] - X[a]) * py) / det, r = ((X[b] - X[a]) * py - px * (Y[b] - Y[a])) / det, p = 1 - q - r;
       if (p < -0.001 || q < -0.001 || r < -0.001) continue;
       const i = y * bw + x, z = p * Z[a] + q * Z[b] + r * Z[c]; if (z >= near[i]) continue;
-      near[i] = z; inside[i] = 1;
+      near[i] = z; inside[i] = 1; tone[i] = (p * SCULPT[a] + q * SCULPT[b] + r * SCULPT[c]) / 200;
       let nx = 0, ny = 0, nz = 0; for (const [k, f] of [[a, p], [b, q], [c, r]]) { const l = f * side / (Math.hypot(N[k * 3], N[k * 3 + 1], N[k * 3 + 2]) + 1e-9); nx += N[k * 3] * l; ny += N[k * 3 + 1] * l; nz += N[k * 3 + 2] * l; }
       const l = 1 / (Math.hypot(nx, ny, nz) + 1e-9); D[i * 3] = nx * l; D[i * 3 + 1] = ny * l; D[i * 3 + 2] = nz * l;
     }
@@ -218,7 +218,9 @@ export function shapeOf({ P }, w, h) {
   polygon(ring(MOUTH, 1.12), bw, bh, (i, k) => { mouth[i] = k; });
   const mark = (i, k) => { features[i] = Math.max(features[i], k); };
   polygon(ring(LIPS, 1.2), bw, bh, mark); for (const e of EYES) polygon(ring(e, 1.9), bw, bh, mark); for (const e of BROWS) polygon(ring(e, 1.3), bw, bh, mark);
-  return { x: bx, y: by, w: bw, h: bh, size, inside, D, lips, mouth, features };
+  for (const e of EYES) polygon(ring(e, 1.35), bw, bh, (i, k) => { eyes[i] = Math.max(eyes[i], k); });
+  let front = 0, all = 0; for (let i = 0; i < bw * bh; i++) if (inside[i]) { front += D[i * 3 + 2]; all++; }
+  return { x: bx, y: by, w: bw, h: bh, size, inside, D, lips, mouth, features, eyes, tone, front: front / Math.max(all, 1) };      // front: 0.8 = looks at the camera, below 0.5: seen from the side
 }
 
 /**
@@ -260,6 +262,14 @@ export function relightFace(shape, lnY, skin, w) {
 }
 
 // The triangles between the points of the face model (Apache-2.0, see model/README.md).
+// How much brighter (ln, in steps of 1/200) a flash leaves every point of a face than smooth shading by its
+// shape does: the sides of the nose are dark and its tip shines, the eyes are open, the temples fall away.
+const SCULPT = new Int8Array(Uint8Array.from(atob(
+  'ChIR0gzl9gMGFjUSGSIj7QwgHhYXABoXEfwn+OUA/wcFIPf8HxIp9BokLg368NTz3tQP3zDw/g8WHQ0VVUZS8fBBHTLiD971HA05GkgoR/w3JiQUCgT5DBj65+f+/RQsLgfxIBMU+/sdDPodHCsEDi' +
+  'kN57sACAwbGQrcFe4E7v7sHhi+AjO8MQ/7L/0VAxL1ITMIGT0QGidMOD091nheZ0tcABbu8OzbGh4KMQxg1FYyDBb69PcRXVghERzaCSRBJfMG49nvzR4ZDBUiCiUpHA7pEBIgLBANJdfv6736/wcN' +
+  'DRn9DhMXHB8I/ePC/CAZACEAJPffSAnSGyAAGhcR/Cf45QD/BwUg9/wfByn0GiBbDfrw1PPx1A/fMPD+DxYdBxVVRE/x60EdMuIP3vUcDTkpRghHJTckJBQKBAwMGA3n6f77Lhsi8SATFB77HQz6HR' +
+  'wrBA4pDefWAAgMGxkK3BXuBO7+7PsYvgIzvDEP/C/9FRES9SEz/Rk9EBo4Pj3WeF5nS1wAFvAV2x4KMQxg1DIMFPr0/BFYWy4RHNoJJFMl8wbZzQwVIgolKRwO6RASICwQDSXX7+O9+v8HDQ0Z/Q4T' +
+  'FxwfCP3swvwACRAhBCT330gJ'), (c) => c.charCodeAt(0)).buffer);
 const MESH = new Uint16Array(Uint8Array.from(atob(
   'rQCbAIUA9gAhAAcAfgGOAWoBBwHSAfkANAGfAUQBTgBfAL8AZAGFAQgBfwAiAKIAcAEIAYUBiwCiACIACwEAAC4BJQBIAAAACwAuAQAACwAAAEgAXQHDAV4BeAB5AOcAxAFeAcMB6ADnAHkACwEuAQ' +
   '0BJQAnAEgALwENAS4BSQBIACcAZQFXAV4BgAB5AHIAFQFeAVcBLwByAHkAXgHEAWUBeQCAAOgAxQFlAcQB6QDoAIAAKwFNASkBRQBDAGgATAEpAU0BZwBoAEMArwCYAIwBrwCrAJgAeQGMAZgAlACY' +
