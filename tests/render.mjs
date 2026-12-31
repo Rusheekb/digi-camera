@@ -284,6 +284,24 @@ test(async (page) => {
   return `lips: ${lips.red.was.toFixed(3)} -> ${lips.red.is.toFixed(3)}, wrong ones ${lips.none.is.toFixed(3)}`;
 });
 
+// Somebody sits in blue shade, and the sun falls on one side of the face. The shade gets warmer. The sunny side has the right colour already: it must not turn yellow. The same the other way round, under a yellow lamp with daylight on one side. And a grey beard that covers most of a face says nothing about the skin next to it.
+test(async (page) => {
+  const sides = await page.evaluate(async () => {
+    const res = {}, w = 600, h = 800;
+    for (const [what, most, some, room] of [['shade', [156, 116, 132], [246, 214, 178], [120, 140, 170]], ['lamp', [206, 158, 84], [222, 176, 160], [140, 142, 140]], ['beard', [178, 170, 146], [216, 164, 134], [40, 38, 40]]]) {
+      const r = await shoot((u, v) => { const k = person(u, v); return k === 3 ? (u > 0.57 ? some : most) : k === 1 ? [40, 34, 34] : k ? [70, 74, 90] : room; }, person, 'g7x', {}, { w, h });
+      const hue = (d, x, y) => { let a = 0, b = 0; for (let j = -8; j <= 8; j++) for (let i = -8; i <= 8; i++) { const c = colour(d, (y + j) * w + x + i); a += c.x / c.light; b += c.y / c.light; } return Math.atan2(b, a) * 180 / Math.PI; };
+      res[what] = { most: [hue(r.before, 280, 230), hue(r.after, 280, 230)], some: [hue(r.before, 368, 270), hue(r.after, 368, 270)] };
+    }
+    return res;
+  });
+  const says = Object.entries(sides).map(([k, o]) => `${k}: ${o.most.map((x) => x.toFixed(0)).join(' -> ')}, the other side ${o.some.map((x) => x.toFixed(0)).join(' -> ')} degrees`).join('; ');
+  assert.ok(sides.shade.most[1] > sides.shade.most[0] + 12 && sides.shade.some[1] < Math.max(sides.shade.some[0], 55) + 3, says);
+  assert.ok(sides.lamp.most[1] < sides.lamp.most[0] - 5 && sides.lamp.some[1] > Math.min(sides.lamp.some[0], 42) - 3, says);
+  assert.ok(Math.abs(sides.beard.some[1] - sides.beard.some[0]) < 5, says);
+  return `two lights on a face, ${says}`;
+});
+
 // Pale skin gets more colour, but not more blotches.
 test(async (page) => {
   const pale = await page.evaluate(async () => {

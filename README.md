@@ -52,7 +52,7 @@ All looks are plain sets of numbers in [`js/looks.js`](js/looks.js). Add your ow
 2. **Decide** ([`js/edit.js`](js/edit.js)): what does this photo lack? More light for the people, more light for everything, another white balance, more contrast, or nothing much. This is the heart of the app, and it is short.
 3. **Clean** ([`js/engine.js`](js/engine.js), [`js/shaders.js`](js/shaders.js)): noise is measured on the full-size photo and removed by that amount. Skin is smoothed only a little, so that pores and freckles stay; glittering pores and small dark dots are toned down, edges are left alone.
 4. **Light**: only the broad light of the picture is changed. The shading of a face, the side the sun comes from and all fine detail stay as they are. What the whole picture lacks, everything gets; only the rest goes to the people alone. On outlines, both sides are worked out separately and mixed again, so that nobody gets a halo.
-5. **Colour**: one white balance for the whole picture, so nobody looks pasted in. Skin keeps its own colour, and only what the light or the camera made too orange, too pink or too grey goes back; lips stay red, vivid clothes keep their colour, leaves get a little less yellow and skies a little deeper.
+5. **Colour**: one white balance for the whole picture, so nobody looks pasted in. Skin keeps its own colour, and only what the light or the camera made too orange, too pink or too grey goes back. Where sun and shade meet on one face, each side is only changed as much as it needs. Lips stay red, vivid clothes keep their colour, leaves get a little less yellow and skies a little deeper.
 6. **Finish**: true black and white where they are missing, some sharpness, less of it on skin and never as a line along an outline.
 
 Steps 3 to 6 run on the graphics chip (WebGL 2) at full resolution. The viewfinder works on a smaller picture, reads the scene more roughly and leaves out the cleaning, so that it keeps up.
@@ -77,7 +77,7 @@ Needs [Playwright](https://playwright.dev) (`npm install`, then `npx playwright 
 
 - `scene`: how photos are read, without a browser
 - `edit`: what photos get in different light: none added in good light, some against the sun, a lot in the dark, never a jump between them, deep skin stays deep. Without a browser
-- `render`: pictures whose result is known in advance: no change at strength 0, no steps in skies, no blots, no dark dots, no line around people, the shading of a face stays, a red dress stays red, painted nails stay red, the same picture at any size
+- `render`: pictures whose result is known in advance: no change at strength 0, no steps in skies, no blots, no dark dots, no line around people, the shading of a face stays, a red dress stays red, painted nails stay red, the sunny side of a face does not turn yellow, the same picture at any size
 - `smoke`: the whole app with a fake camera: take photos, convert some, save. Screenshots land in `tests/out/`
 - `robust`: what goes wrong on real phones: lost connection, full storage, a camera that is taken away, half an update. `node tests/robust.mjs 1/3` runs the first of three parts, so that they can run side by side
 

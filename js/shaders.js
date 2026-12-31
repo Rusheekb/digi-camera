@@ -295,6 +295,10 @@ void main(){
     float size = max(length(uFrom), 1e-3), held = 1.0/max(length(uTurn), 1.0); vec2 tint = uFrom/size; off = held*off + (1.0-held)*clamp(dot(off, tint), -size, 0.0)*tint;
     vec2 to = l*(uTo + vec2(off.x*uTurn.x - off.y*uTurn.y, off.x*uTurn.y + off.y*uTurn.x)); float c = length(to);
     if(c > top) to *= (top + 0.12*(c-top))/c;
+    // Where the light is another one, skin may have the right colour already: the side in the sun of somebody who sits in blue shade, a face behind a grey beard. What is there already keeps its hue, the rest is turned only as far as it has to be.
+    vec2 is = lab.yz/l - 0.35*redder*red*(1.0 - smoothstep(0.70, 0.90, h)); float turn = atan(uTurn.y, uTurn.x), apart = sign(turn)*atan(uFrom.x*is.y - uFrom.y*is.x, dot(uFrom, is) + 1e-6);
+    float there = clamp((apart - 0.16)/max(abs(turn), 0.12), 0.0, 1.0)*(1.0 - smoothstep(2.1, 3.1, abs(apart))), back = there*atan(is.x*to.y - is.y*to.x, dot(is, to) + 1e-6);
+    to = mat2(cos(back), -sin(back), sin(back), cos(back))*to;
     lab.yz = mix(lab.yz, to, k);
   }
 
