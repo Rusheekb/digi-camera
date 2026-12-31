@@ -83,7 +83,7 @@ void main(){
     // Pores and drops that glitter are dots. Anything that goes on in some direction (a hair, an edge) has two
     // neighbours that are as bright, and a jewel or the light in an eye stands out much more.
     if(uSmooth*skin > 0.05){
-      float open = 0.0, low = 1.0, high = 0.0, here = dot(res, LUMA), q = 0.17*uRadius, clean = min(2.2*uSmooth, 0.85)*smoothstep(0.35, 0.85, skin);
+      float open = 0.0, low = 1.0, high = 0.0, here = dot(res, LUMA), q = 0.17*uRadius, clean = min(3.0*uSmooth, 0.85)*smoothstep(0.35, 0.85, skin);
       for(int i=0;i<4;i++){
         vec2 d = vec2(cos(0.7853981634*float(i)), sin(0.7853981634*float(i)))*q*uPx*uCrop.zw, n = max(0.7, 1.2/q)*d, l = vec2(dot(textureLod(uSrc, s+n, 0.0).rgb, LUMA), dot(textureLod(uSrc, s-n, 0.0).rgb, LUMA));
         open = max(open, min(dot(textureLod(uSrc, s+d, 0.5).rgb, LUMA), dot(textureLod(uSrc, s-d, 0.5).rgb, LUMA)));
@@ -223,20 +223,21 @@ void main(){
 
 export const FS_GRADE = HEAD + LIGHT + `
 uniform sampler2D uGlowTex;
+uniform vec3 uRest;      // the light that is left in the photo (a/L, b/L), and how much of it goes from what is white
 uniform vec2 uPx, uNoise, uFrom, uTo, uTurn;      // colour of the skin (a/L, b/L): as it is, as it should be; and how differences from it are turned
 uniform float uScale, uDetailLod, uOriginal, uSeed, uSkin, uHue, uWide, uMost, uNeon, uColour, uDeep, uOpen, uVib, uDusk, uCold, uWarm, uClarity, uSharp, uSoft, uGlow, uGrain;
 
 // The colour nearby, for local contrast. Leaves out whatever is much brighter or
-// darker than this pixel, or the sky would glow around a dark head.
-vec3 nearby(vec2 uv, vec3 c, float here){
+// darker than this pixel, or the sky would glow around a dark head. w: how much the brightness differs there.
+vec4 nearby(vec2 uv, vec3 c, float here){
   vec2 d = exp2(uDetailLod)/vec2(textureSize(uImg, 0));
-  vec3 sum = c*0.5; float ws = 0.5;
+  vec3 sum = c*0.5; float ws = 0.5, low = here, high = here;
   for(int i=0;i<8;i++){
     float a = float(i)*0.7853982 + 0.39;
-    vec3 q = textureLod(uImg, uv + vec2(cos(a), sin(a))*d*(i%2 == 0 ? 0.6 : 1.3), uDetailLod - 1.0).rgb; float e = (dot(q, LUMA)-here)/0.10, w = exp(-e*e);
-    sum += q*w; ws += w;
+    vec3 q = textureLod(uImg, uv + vec2(cos(a), sin(a))*d*(i%2 == 0 ? 0.6 : 1.3), uDetailLod - 1.0).rgb; float y = dot(q, LUMA), e = (y-here)/0.10, w = exp(-e*e);
+    sum += q*w; ws += w; low = min(low, y); high = max(high, y);
   }
-  return sum/ws;
+  return vec4(sum/ws, high-low);
 }
 float core(float x, float t){ return sign(x)*max(abs(x)-t, 0.0); }   // leave noise alone
 // Back to RGB. A colour too bright for the screen first gives back most of the light it was given: a red dress
@@ -263,10 +264,12 @@ void main(){
 
   // --- detail, measured before the light changes
   float l0 = dot(px.rgb, LUMA); vec2 d = uPx*max(uScale, 0.75);
-  float l1 = dot(texture(uImg, vUv+vec2(d.x,0.0)).rgb + texture(uImg, vUv-vec2(d.x,0.0)).rgb
-               + texture(uImg, vUv+vec2(0.0,d.y)).rgb + texture(uImg, vUv-vec2(0.0,d.y)).rgb, LUMA)*0.25;
-  vec3 wide = nearby(vUv, px.rgb, l0);
-  float noise = mix(uNoise.x, uNoise.y, person), fine = clamp(core(l0-l1, 0.004 + 1.5*noise), -0.07, 0.07), mid = clamp(core(l0-dot(wide, LUMA), 0.5*noise), -0.14, 0.14);
+  vec4 next = vec4(dot(texture(uImg, vUv+vec2(d.x,0.0)).rgb, LUMA), dot(texture(uImg, vUv-vec2(d.x,0.0)).rgb, LUMA),
+                   dot(texture(uImg, vUv+vec2(0.0,d.y)).rgb, LUMA), dot(texture(uImg, vUv-vec2(0.0,d.y)).rgb, LUMA)), wide = nearby(vUv, px.rgb, l0);
+  float noise = mix(uNoise.x, uNoise.y, person), fine = clamp(core(l0-dot(next, vec4(0.25)), 0.004 + 1.5*noise), -0.07, 0.07), mid = clamp(core(l0-dot(wide.rgb, LUMA), 0.5*noise), -0.14, 0.14);
+  // No lines along outlines: crisper never means brighter or darker than what is right beside it, and local contrast stays away from strong edges.
+  float low = min(min(next.x, next.y), min(next.z, next.w)), high = max(max(next.x, next.y), max(next.z, next.w)), by = max(uSharp, 0.7);
+  fine = clamp(fine, -max(l0-low, 0.0)/by - 0.004, max(high-l0, 0.0)/by + 0.004); mid *= 1.0 - 0.9*smoothstep(0.08, 0.22, wide.w);
 
   // --- the colour of the light
   vec3 raw = toLin(px.rgb), was = toLab(raw, vec3(1.0)), lab = toLab(raw, uGain);
@@ -277,28 +280,34 @@ void main(){
 
   // --- light
   float L1 = toned(L0), x0 = lg(L1), x = lit(L1, baseOf(s, was.x, L0), raw, at, s), L = ex(x), more = smoothstep(0.4, 1.5, x-x0);
-  if(more > 0.0){ vec3 near = toLab(toLin(wide), uGain); lab.yz = mix(lab.yz, near.yz*lab.x/max(near.x, 0.02), 0.9*more*(1.0-plain)); }      // more light shows the noise in the colours too
+  if(more > 0.0){ vec3 near = toLab(toLin(wide.rgb), uGain); lab.yz = mix(lab.yz, near.yz*lab.x/max(near.x, 0.02), 0.9*more*(1.0-plain)); }      // more light shows the noise in the colours too
   // More light on a colour makes it richer, less in what is nearly black: there it is noise.
   float r = L/max(L0, 0.03); lab.yz *= 1.0 + (r-1.0)*(r > 1.0 ? smoothstep(0.08, 0.30, L0) : 1.0);
 
-  // --- skin: the usual colour of it goes to where it belongs. What differs from that keeps its difference, never more than it was
+  // --- skin: the usual colour of it goes to where it belongs, and colours like it go along. What differs from that keeps its difference. Only red patches get a little calmer: cheeks stay pinker than the rest
   float C = length(lab.yz), h = C > 1e-6 ? atan(lab.z, lab.y) : 0.0, on = max(skin, uNeon*person*(1.0-at.hair)*smoothstep(0.13, 0.20, C/max(L, 0.05))*exp(-(h-uHue)*(h-uHue)/0.1225));      // under a red lamp the network takes skin for cloth
   float paint = 0.0;      // no skin has so much colour: painted nails, face paint, a red nose
   if(uSkin*on > 0.0){
-    float e = (h-uHue)/uWide, l = max(L, 0.05), top = uMost*max(L, 0.2); paint = smoothstep(1.7, 2.4, C/(l*max(length(uFrom), 0.07)))*smoothstep(0.30, 0.45, L)*(1.0-uNeon);
-    float k = exp(-e*e)*on*uSkin*(1.0 - 0.75*at.lips)*(1.0-paint);
-    vec2 off = lab.yz/l - uFrom, to = l*(uTo + vec2(off.x*uTurn.x - off.y*uTurn.y, off.x*uTurn.y + off.y*uTurn.x)); float c = length(to);
+    float l = max(L, 0.05), e = length(lab.yz/l - uFrom)/uWide, top = uMost*max(L, 0.2); paint = smoothstep(1.7, 2.4, C/(l*max(length(uFrom), 0.07)))*smoothstep(0.30, 0.45, L)*(1.0-uNeon);
+    vec2 off = lab.yz/l - uFrom, red = vec2(sin(uHue), -cos(uHue)); float redder = max(dot(off, red), 0.0); off -= 0.35*redder*red;
+    float k = exp(-e*e)*on*uSkin*(1.0 - 0.75*at.lips*smoothstep(0.10, 0.35, redder/max(length(uFrom), 0.1)))*(1.0-paint);      // lips stay red. Where nothing is redder than the skin there are none: in a blurred face the points can be wrong
+    // Pale skin gets more colour, but not more blotches: only what lies between it and white is stretched, so white stays white. No other difference grows.
+    float size = max(length(uFrom), 1e-3), held = 1.0/max(length(uTurn), 1.0); vec2 tint = uFrom/size; off = held*off + (1.0-held)*clamp(dot(off, tint), -size, 0.0)*tint;
+    vec2 to = l*(uTo + vec2(off.x*uTurn.x - off.y*uTurn.y, off.x*uTurn.y + off.y*uTurn.x)); float c = length(to);
     if(c > top) to *= (top + 0.12*(c-top))/c;
     lab.yz = mix(lab.yz, to, k);
   }
 
   // --- other colours: leaves less yellow, skies less violet, pale colours a little fresher
-  C = length(lab.yz); h = C > 1e-6 ? atan(lab.z, lab.y) : 0.0; float h1 = h < 0.0 ? h + 6.2831853 : h, free = (1.0-flesh)*uColour, rear = free*(1.0-person);
+  // White under a lamp has just the colour of the light that is left there: a wall, a shirt. It gets whiter, bright or in the shade.
+  // What has a colour of its own keeps it: a pink wall, blond hair, the paper of an old photo.
+  float free = (1.0-flesh)*uColour, rear = free*(1.0-person); vec2 own = (lab.yz/max(L, 0.05) - uRest.xy)/(0.012 + 0.5*length(uRest.xy));
+  lab.yz -= uRest.xy*uRest.z*exp(-dot(own, own))*smoothstep(0.35, 0.75, L)*free*(1.0-at.hair)*L;
+  C = length(lab.yz); h = C > 1e-6 ? atan(lab.z, lab.y) : 0.0; float h1 = h < 0.0 ? h + 6.2831853 : h;
   float green = exp(-(h-2.05)*(h-2.05)/0.1444)*smoothstep(1.70, 1.85, h)*smoothstep(0.045, 0.085, C)*rear*uOpen*uDeep, blue = exp(-(h1-4.3)*(h1-4.3)/0.25)*smoothstep(0.015, 0.05, C)*rear*uDeep;
   L *= (1.0 - 0.05*green)*(1.0 - 0.07*blue*smoothstep(0.55, 0.75, L));
   h += 0.45*green*clamp(2.12-h, -0.1, 0.35) - 0.45*blue*clamp(h1-4.40, 0.0, 0.4);
   C *= (1.0 - 0.12*green)*(1.0 + 0.10*blue*(1.0 - smoothstep(0.08, 0.14, C)))*(1.0 + uDusk*at.sky*uColour)*(1.0 + uVib*(uVib > 0.0 ? exp(-C*C/0.0049)*free*(1.0 - 0.7*person) : 1.0 - 0.5*flesh));
-  C *= 1.0 - 0.35*smoothstep(0.55, 0.72, L)*(1.0 - smoothstep(0.045, 0.10, C))*free*(1.0-at.hair)*smoothstep(0.0, 0.25, cos(h-1.25));      // white walls and white cloth in lamplight
 
   // --- finish: crisp where there is structure, calm on skin
   float crisp = (1.0-skin)*(1.0 - 0.8*at.sky)*(1.0 - 0.8*smoothstep(0.0018, 0.0055, uNoise.x*2.0)), scale = L/max(L0, 0.05);

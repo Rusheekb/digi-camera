@@ -179,20 +179,24 @@ Where people are comes from a small neural network that finds hair, skin, face a
 
 | Finding | What digi does | Where |
 | --- | --- | --- |
-| Skin has one hue and a healthy strength of colour | The usual colour of the skin in a photo is moved towards that of finished photos when it is outside of about 42 to 51 degrees. What differs from it, like red cheeks, keeps its difference. In a room full of orange or red light, up to three quarters of that light stay on the skin, since skin in its usual colour would look grey there. Too much colour goes almost completely, since that is what looks orange. Lips, eyes, painted nails, a red nose, face paint and jewellery are left out | `from`, `to`, `stays`, `turn`, `paint` |
+| Skin comes in many colours, from rosy to golden | What lies within the range of natural skin is how this person looks, and stays: about 42 to 54 degrees in hue, and a colour strength of up to 0.13 of the brightness, a little less for fair skin, more for deep skin and in golden light. What lies outside comes from the light or the camera. It goes back to the edge of that range, except for the last 1 to 3 degrees. Only so much may change, so people under a red or a blue lamp stay red or blue. What differs from the usual colour goes along with it: red cheeks stay redder, white make-up and a white beard stay white. Pale skin gets more colour, but not more blotches. Lips, eyes, painted nails, a red nose, face paint and jewellery are left out. If the points of a blurred face say "lips" where nothing is redder than the skin, there are none | `from`, `to`, `rosy`, `rich`, `pale`, `turn`, `paint` |
 | More light on a colour makes it richer | It gets richer by as much, except where it is nearly black: there it is noise | `r` in `FS_GRADE` |
-| What is grey stays grey | White cloth, walls and black hair get no tint from the white balance, and what is burnt out can only get paler | `plain` |
+| What is grey stays grey | White cloth, walls and black hair get no tint from the white balance, and what is burnt out can only get paler. Under a lamp, what has just the colour of the light that is left there, like a wall or a shirt, gets a little whiter. A pink wall, blond hair and the paper of an old photo have a colour of their own and keep it | `plain`, `rest` |
 | Clear colours, not loud ones | By day, leaves get a little less yellow and pale skies a little deeper and less violet. Evening skies keep their colours. All of this only behind people. A colour the screen cannot show at its new brightness gives way in brightness first, so red and blue clothes stay red and blue | `green`, `blue`, `onScreen` |
-| Clean, crisp files | Noise is measured at full size on 48 small patches spread over the photo and up to 16 on skin; the quietest ones count. It is removed by that amount, once for the person and once for the rest, most of all where a dark face is lifted. Leaves and cloth are not taken for noise. Skin is smoothed only a little: freckles stay, and in a noisy photo about half of its fine texture, less where a dark face is lifted. Bright dots from pores or sweat are toned down; jewellery and the light in the eyes stay. Sharpening leaves noise and outlines alone | `noiseOf`, `clean`, `smooth`, `sharp`, `clarity` |
+| Clean, crisp files | Noise is measured at full size on 48 small patches spread over the photo and up to 16 on skin; the quietest ones count. It is removed by that amount, once for the person and once for the rest, most of all where a dark face is lifted. Leaves and cloth are not taken for noise. Skin is smoothed only a little: pores and freckles stay, and in a noisy photo about half of its fine texture, less where a dark face is lifted. Bright dots from pores or sweat are toned down; jewellery and the light in the eyes stay. Sharpening leaves noise alone and never makes anything brighter or darker than what is right beside it, and local contrast stays away from strong edges. So no lines appear along outlines | `noiseOf`, `clean`, `smooth`, `sharp`, `clarity` |
 | People keep 47 to 80% of the effect, mostly | `strength` is 0.8 by default, and the numbers above are made for that. It scales every part of the edit; blending with the original instead would add haze | `USUAL` |
 
 The network also says what kind of place this is: indoors, night, golden hour or daylight. That decides what a face in it usually looks like, and whether warm light is a fault or the point of the photo.
+
+**Where the range for skin comes from.** It was set by eye on several hundred photos and then moved to what won in the blind tests below. It contains the skin colour that people liked best in [a study at the University of Leeds](https://etheses.whiterose.ac.uk/2090) *(summary)*, about 45 degrees and 0.11 to 0.13 of the brightness in the units used here.
 
 A look only changes these numbers. `Night` adds more light than people need and lets the background fall into the dark, `Sunset` keeps evening light and makes the sky richer, `Day` is brighter and fresher, `Soft` is for people who want it glowy, and `Clean` adds no light to people at all.
 
 ### What was tried and dropped
 
 The version before this one had a fourth network that read the shape of people and rooms, worked out a flash from it, spread the light on skin anew and painted highlights on cheekbones. In blind comparisons it was better than the version before it, but the untouched photo was better still on 52 of 85 photos. That question had been asked only once, before the flash was added. Without it digi downloads 6 MB instead of 11 at the first visit.
+
+**Less colour in the skin.** To get rid of the last orange faces, two versions held the colour of skin back more firmly, above all where the app adds light. While it was being built, that looked more natural. The judges saw it the other way round: on 45 photos in which it made the most difference, the more colourful version came first in 33 of 45 comparisons. Without the colour, people looked grey. The first five rounds of that test taken together say the same: wherever two versions differed by more than 4% in the colour of the skin, the more colourful one won, 95 of 158 times. So ordinary faces keep their warmth, and only what is really wrong is changed.
 
 ## How good it is
 
@@ -202,13 +206,30 @@ Numbers only say how close typical colours are. So after each round of work the 
 
 | What was compared | Photos | Result |
 | --- | --- | --- |
-| the present edit, the untouched photo and the flash version before it | 61, never used before | before the photo on 56 and before the flash version on 55. The photo before the flash version on 34, which can be chance. How real the light looks: 4.0 of 5 points, 3.4 and 2.7 |
+| this edit (before the latest work on skin and outlines), the untouched photo and the flash version before it | 61, never used before | before the photo on 56 and before the flash version on 55. The photo before the flash version on 34, which can be chance. How real the light looks: 4.0 of 5 points, 3.4 and 2.7 |
 | the same after small corrections | 24 others, never used before | before the photo on 20 and before the flash version on 22. How real the light looks: 4.2, 3.7 and 2.5 |
-| the present edit and the pictures of the real apps | 9 | the app's picture first on 5, digi's on 4. digi's before the photo on 7 |
+| this edit, as above, and the pictures of the real apps | 9 | the app's picture first on 5, digi's on 4. digi's before the photo on 7 |
 | with and without the limit on light for people | the 24 that the limit changed most | with it before the one without on 20, and before the photo on 20 |
 | with and without the rule for orange and red rooms | 7, by two judges each | with it before the one without in 13 of 14 comparisons, and before the photo in 10 of 14 |
 
 The photos of the last two rows had been used to set the numbers as well, so those rows only show that the changes helped. After the last round the rule for orange and red rooms was moved a little further in the same direction and checked by eye only.
+
+**Skin and outlines.** The latest work was about single faults: skin that is orange, pink, patchy or smooth like plastic, and faint lines along outlines. In each round, the untouched photo, the version before this work and a new one were compared on photos never used before, each photo by one judge who also named the faults.
+
+| Round | Photos | New before old | Clearly visible skin faults: new, old, photo |
+| --- | --- | --- | --- |
+| 1 | 80 | 44, can be chance | 5, 9, 24 |
+| 2 | 75 | 32, can be chance | 9, 6, 32 |
+| 3 | 75 | 42, can be chance | 4, 5, 29 |
+| 4 | 45 | 20, can be chance | 1, 1, 22 |
+| 5, with less colour in the skin | 45, where the skin changed most | 12 | 9, 3, 36 |
+| 6, the present version | 30, where the edit changed most | **22** | 3, 11, 18 |
+
+In the last round the present version came before the untouched photo on 24 of 30. Its 30 photos are special: only 66 of 755 fresh photos (9%) changed visibly, by a limit set beforehand for the colour of the face and for the rest of the picture, and these 30 are from those. On all others the old and the present version look nearly the same. Nothing about the pictures was changed after that round.
+
+In all six rounds together, skin "smooth like plastic" was noted on 6 photos of the new versions and 20 of the old one, orange skin on 41 and 70. Grey or pale skin went the other way, 50 and 13; half of the 50 are from round 5. In the last round it was 7 of 30, nearly all slight.
+
+Lines along outlines are too fine for judges who see small pictures: in all six rounds together they noted a fault there, nearly always a slight one, on 46 of 350 photos with the new versions, 53 with the old one and 32 without any edit. Measured at full size on 80 photos not used for this work, the part of the outline with a visible light line fell from 3.8% to 2.0%, with a dark one from 4.3% to 2.4%. Photos with such a line along more than a tenth of the outline: 6 instead of 17.
 
 **Earlier rounds** compared versions of digi with each other and with the real apps:
 
@@ -225,8 +246,9 @@ The lesson: nearly every version won against the one before it, and users still 
 
 **What is still not right:**
 
-- Skin now and then turns out a little too orange, too pink or too smooth.
-- Some outlines show a thin light or dark line, and hair in front of a bright sky can look smudged.
+- Skin in mixed light, such as one side of a face in the sun and the other in the shade of a blue sky, or a strong red light on a part of it, can still look patchy, a little orange or a little pale.
+- In a room lit by nothing but a red lamp, faces can get too pale.
+- A few outlines still show a faint light or dark line.
 - Orange or red cloth in the shade can look a little pink once it gets more light.
 - Someone who is almost black in front of a window is sometimes better left as they were. The same goes for some photos in golden or red light.
 - A face in the shade next to a hand in the sun stays rather dark.

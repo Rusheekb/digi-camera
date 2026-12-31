@@ -21,7 +21,7 @@ const prepare = (page) => page.evaluate(async () => {
     const scene = analyse(im.data, w, h, { seg: { w, h, data, box: { x: 0, y: 0, w: 1, h: 1 } }, place });
     change?.(scene, w);
     const out = await engine.develop(c, w, h, scene, { ...lookParams(look), ...over, seed: 1 }, w, h, {});
-    return { before: im.data, after: out.getContext('2d').getImageData(0, 0, w, h).data, w, h, lift: engine.plan.all + engine.plan.people };
+    return { before: im.data, after: out.getContext('2d').getImageData(0, 0, w, h).data, w, h, lift: engine.plan.all + engine.plan.people, rest: engine.plan.rest };
   };
   const face = (u, v) => ((u - 0.5) / 0.16) ** 2 + ((v - 0.34) / 0.17) ** 2 < 1;
   window.person = (u, v) => (face(u, v) ? 3 : ((u - 0.5) / 0.21) ** 2 + ((v - 0.29) / 0.20) ** 2 < 1 ? 1 : v > 0.52 && Math.abs(u - 0.5) < 0.3 ? 4 : 0);
@@ -252,6 +252,61 @@ test(async (page) => {
   return `dots: ${(100 * marks[0].dots).toFixed(0)}%, mole: ${(100 * marks[0].mole).toFixed(0)}%`;
 });
 
+// Red cheeks: they get a little calmer, but stay redder than the rest of the face. Pink skin as a whole turns to a usual colour, what is golden stays golden, and only skin so yellow that it looks ill gets a little less so.
+test(async (page) => {
+  const blush = await page.evaluate(async () => {
+    const turn = (d, r, x, y) => { let a = 0, b = 0; for (let j = -8; j <= 8; j++) for (let i = -8; i <= 8; i++) { const c = colour(d, (y + j) * r.w + x + i); a += c.x; b += c.y; } return Math.atan2(b, a) * 180 / Math.PI; }, res = {};
+    for (const [what, base, red] of [['usual', [214, 162, 134], [218, 146, 128]], ['pink', [214, 152, 144], [218, 138, 136]], ['golden', [212, 161, 126], [216, 148, 122]], ['yellow', [212, 164, 122], [216, 150, 118]]]) {
+      const r = await shoot((u, v) => { const k = person(u, v), dx = Math.abs(u * 600 - 300) - 42, dy = v * 800 - 316; return k === 3 ? (Math.hypot(dx, dy) < 20 ? red : base) : k === 4 ? [90, 96, 110] : k ? [36, 30, 28] : [150, 152, 154]; }, person, 'g7x', {}, { w: 600, h: 800 });
+      const [f0, c0, f1, c1] = [[r.before, 300, 236], [r.before, 258, 316], [r.after, 300, 236], [r.after, 258, 316]].map(([d, x, y]) => turn(d, r, x, y)); res[what] = { was: f0, is: f1, left: (f1 - c1) / (f0 - c0) };
+    }
+    return res;
+  });
+  for (const [what, o] of Object.entries(blush)) assert.ok(o.left > 0.45 && o.left < 0.95, `red cheeks on ${what} skin keep ${(100 * o.left).toFixed(0)}% of their difference`);
+  assert.ok(Math.abs(blush.usual.is - blush.usual.was) < 2.5 && Math.abs(blush.golden.is - blush.golden.was) < 2.5 && blush.yellow.is < blush.yellow.was - 1 && blush.yellow.is > blush.yellow.was - 5 && blush.yellow.is > blush.golden.is + 1 && blush.pink.is > blush.pink.was + 3 && blush.pink.is < blush.usual.is + 1, `the colour of skin, before and after: ${Object.entries(blush).map(([k, o]) => `${k} ${o.was.toFixed(0)} -> ${o.is.toFixed(0)}`).join(', ')} degrees`);
+  return `cheeks: ${Object.values(blush).map((o) => `${o.was.toFixed(0)} -> ${o.is.toFixed(0)} degrees, ${(100 * o.left).toFixed(0)}%`).join('; ')}`;
+});
+
+// Lips stay red while the skin around them loses its pink. Where the points of the face say lips, but nothing is redder than the skin (a blurred face), no spot is left.
+test(async (page) => {
+  const lips = await page.evaluate(async () => {
+    const res = {}, w = 600, h = 800, spot = (u, v) => Math.hypot((u - 0.5) / 0.07, (v - 0.42) / 0.024) < 1;
+    for (const [what, mouth] of [['red', [178, 84, 92]], ['none', null]]) {
+      const r = await shoot((u, v) => { const k = person(u, v); return k === 3 ? (mouth && spot(u, v) ? mouth : [216, 142, 146]) : k === 4 ? [90, 96, 110] : k ? [36, 30, 28] : [150, 152, 154]; }, person, 'g7x', {},
+        { w, h, change: (s) => { for (let i = 0; i < w * h; i++) if (spot((i % w + 0.5) / w, (Math.floor(i / w) + 0.5) / h)) s.layer[i * 4 + 2] = 0x3c00; } });      // 1 as a half float
+      const at = (d, x, y) => { let a = 0, b = 0; for (let j = -4; j <= 4; j++) for (let i = -4; i <= 4; i++) { const c = colour(d, (y + j) * w + x + i); a += c.x / c.light / 81; b += c.y / c.light / 81; } return [a, b]; }, far = (d) => { const p = at(d, 300, 336), q = at(d, 300, 296); return Math.hypot(p[0] - q[0], p[1] - q[1]); };
+      res[what] = { was: far(r.before), is: far(r.after), skin: Math.hypot(...at(r.before, 300, 296).map((x, i) => x - at(r.after, 300, 296)[i])) };
+    }
+    return res;
+  });
+  assert.ok(lips.none.skin > 0.03 && lips.none.is < 0.006, `the skin changes by ${lips.none.skin.toFixed(3)}, a spot of ${lips.none.is.toFixed(3)} stays where the lips should be`);
+  assert.ok(lips.red.is > 0.85 * lips.red.was, `lips were ${lips.red.was.toFixed(3)} redder than the skin, now ${lips.red.is.toFixed(3)}`);
+  return `lips: ${lips.red.was.toFixed(3)} -> ${lips.red.is.toFixed(3)}, wrong ones ${lips.none.is.toFixed(3)}`;
+});
+
+// Pale skin gets more colour, but not more blotches.
+test(async (page) => {
+  const pale = await page.evaluate(async () => {
+    const w = 600, h = 800, r = await shoot((u, v) => { const k = person(u, v), s = Math.hypot(Math.abs(u * w - 300) - 42, v * h - 300) < 24; return k === 3 ? (s ? (u < 0.5 ? [242, 235, 217] : [250, 230, 226]) : [247, 233, 222]) : k === 1 ? [120, 96, 78] : k ? [230, 232, 236] : [238, 240, 242]; }, person, 'g7x', {}, { w, h });
+    const at = (d, x, y) => { let a = 0, b = 0; for (let j = -8; j <= 8; j++) for (let i = -8; i <= 8; i++) { const c = colour(d, (y + j) * w + x + i); a += c.x / c.light / 289; b += c.y / c.light / 289; } return [a, b]; }, far = (d) => { const p = at(d, 258, 300), q = at(d, 342, 300); return Math.hypot(p[0] - q[0], p[1] - q[1]); };
+    return { was: far(r.before), is: far(r.after), colourWas: Math.hypot(...at(r.before, 300, 240)), colour: Math.hypot(...at(r.after, 300, 240)) };
+  });
+  assert.ok(pale.colour > 1.2 * pale.colourWas && pale.is < 1.12 * pale.was, `pale skin: colour ${pale.colourWas.toFixed(3)} -> ${pale.colour.toFixed(3)}, two blotches were ${pale.was.toFixed(3)} apart, now ${pale.is.toFixed(3)}`);
+  return `blotches: ${(100 * pale.is / pale.was).toFixed(0)}% while the colour is ${(100 * pale.colour / pale.colourWas).toFixed(0)}%`;
+});
+
+// A face that is washed out by bright light gets a little darker, not grey: it gets some of its colour back. A white beard in it stays white.
+test(async (page) => {
+  const pale = await page.evaluate(async () => {
+    const beard = (u, v) => person(u, v) === 3 && v > 0.42, r = await shoot((u, v) => { const k = person(u, v); return beard(u, v) ? [236, 236, 235] : k === 3 ? [248, 234, 222] : k === 1 ? [120, 96, 78] : k ? [230, 232, 236] : [238, 240, 242]; }, person, 'g7x', {});
+    const at = (d, x, y) => { const s = { light: 0, x: 0, y: 0 }; for (let j = -5; j <= 5; j++) for (let i = -5; i <= 5; i++) { const c = colour(d, (y + j) * r.w + x + i); for (const k in s) s[k] += c[k] / 121; } return { light: s.light, much: Math.hypot(s.x, s.y) / s.light }; };
+    return { was: at(r.before, 150, 110), face: at(r.after, 150, 110), beardWas: at(r.before, 150, 184), beard: at(r.after, 150, 184) };
+  });
+  assert.ok(pale.face.light < pale.was.light - 0.02 && pale.face.much > 1.12 * pale.was.much && pale.face.much < 1.6 * pale.was.much, `a washed-out face: brightness ${pale.was.light.toFixed(2)} -> ${pale.face.light.toFixed(2)}, colour ${pale.was.much.toFixed(3)} -> ${pale.face.much.toFixed(3)}`);
+  assert.ok(pale.beard.much < 0.006, `the white beard gets a colour of ${pale.beard.much.toFixed(3)}, before ${pale.beardWas.much.toFixed(3)}`);
+  return `washed-out face: colour ${pale.was.much.toFixed(3)} -> ${pale.face.much.toFixed(3)}, white beard ${pale.beard.much.toFixed(3)}`;
+});
+
 // Nor is a flag or a mark painted on a face: with more light it gets brighter, not pink.
 test(async (page) => {
   const paint = await page.evaluate(async () => {
@@ -343,6 +398,58 @@ test(async (page) => {
     const at = (d, x, y) => { const c = colour(d, y * r.w + x); return [c.x / c.light, c.y / c.light]; }; return { was: at(r.before, 150, 330), shirt: at(r.after, 150, 330), wall: at(r.after, 20, 200) };
   });
   assert.ok(Math.hypot(...whites.shirt) < 0.6 * Math.hypot(...whites.was) && Math.hypot(whites.shirt[0] - whites.wall[0], whites.shirt[1] - whites.wall[1]) < 0.02, `white in yellow light: shirt ${whites.shirt.map((x) => x.toFixed(3))}, wall ${whites.wall.map((x) => x.toFixed(3))}, in the photo ${whites.was.map((x) => x.toFixed(3))}`);
+});
+
+// What is white under a lamp gets whiter than the rest, and as much where it is bright as where it is darker. What has a colour of its own keeps it: a pink wall gets no
+// grey halo where it is brighter, right beside a person, and blond hair stays blond, also where the network takes it for cloth.
+test(async (page) => {
+  const walls = await page.evaluate(async () => {
+    const lin = (v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4), gam = (v) => 255 * (v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055), lit = (c, k) => c.map((x) => gam(Math.min(1, lin(x / 255) * k))), res = {};
+    const many = (d, w, x, y) => { let s = 0; for (let j = -4; j <= 4; j++) for (let i = -4; i <= 4; i++) { const c = colour(d, (y + j) * w + x + i); s += c.much / c.light / 81; } return s; };      // how much colour, for its brightness
+    for (const [what, paint, light] of [['pink', [200, 160, 146], [0, 0]], ['white', [213, 193, 165], [0.0124, 0.0522]]]) {
+      const r = await shoot((u, v) => { const k = person(u, v), t = 1 - Math.min(Math.abs(u - 0.5) / 0.5, 1); return k === 3 ? [214, 162, 134] : k === 1 ? [70, 52, 42] : k ? (Math.abs(u - 0.5) < 0.12 ? [222, 184, 132] : [40, 44, 60]) : lit(paint, 0.35 + 0.85 * t); }, person, 'g7x', {}, { change: (s) => { s.cast = { ...s.cast, u: light[0], v: light[1] }; s.castS = { ...s.castS, u: light[0], v: light[1] }; } });
+      const row = [12, 34, 56, 70].map((x) => many(r.after, r.w, x, 150)); res[what] = { was: many(r.before, r.w, 34, 150), row, rest: Math.hypot(r.rest[0], r.rest[1]), blond: many(r.after, r.w, 150, 300), blondWas: many(r.before, r.w, 150, 300) };
+    }
+    return res;
+  });
+  const { pink, white } = walls, even = (o) => Math.max(...o.row) / Math.min(...o.row), list = (o) => o.row.map((x) => x.toFixed(3)).join(' ');
+  assert.ok(even(pink) < 1.12 && Math.min(...pink.row) > 0.85 * pink.was, `a pink wall has a colour of ${pink.was.toFixed(3)}, towards the person it becomes ${list(pink)}`);
+  assert.ok(white.rest > 0.012 && Math.max(...white.row) < 0.82 * white.rest && even(white) < 1.25, `a white wall in yellow light: ${white.rest.toFixed(3)} of that light is left, on the wall ${list(white)}`);
+  assert.ok(pink.blond > 0.95 * pink.blondWas, `blond hair that counts as cloth: colour ${pink.blondWas.toFixed(3)} -> ${pink.blond.toFixed(3)}`);
+  return `pink wall: ${list(pink)}, white one in lamplight: ${list(white)} of ${white.rest.toFixed(3)}, blond: ${(100 * pink.blond / pink.blondWas).toFixed(0)}%`;
+});
+
+// Crisper, but without lines: where a dark sleeve ends before a bright wall, nothing gets darker than the sleeve or brighter than the wall, however far the sharpness is turned up.
+test(async (page) => {
+  const lines = await page.evaluate(async () => {
+    const res = [], w = 600, h = 800, bare = (u, v) => { const c = person(u, v); return c === 4 ? 2 : c; };
+    for (const [what, parts, inside, behind] of [['a sleeve before a bright wall', person, [52, 54, 60], [205, 205, 208]], ['an arm before a dark wall', bare, [214, 164, 140], [58, 60, 66]]]) for (const sharp of [0.35, 1]) {
+      const soft = (u, v) => [-1.5, -0.5, 0.5, 1.5].map((d) => (parts(u + d / w, v) ? (parts(u + d / w, v) === 1 ? [30, 26, 25] : inside) : behind)).reduce((a, b) => a.map((x, i) => x + b[i] / 4), [0, 0, 0]);
+      const r = await shoot(soft, parts, 'g7x', { sharp }, { w, h }), at = (x) => { let s = 0; for (let y = 590; y < 610; y++) s += colour(r.after, y * w + x).light / 20; return s; }, sides = [at(96), at(146)]; let over = 0;
+      for (let x = 108; x < 134; x++) over = Math.max(over, at(x) - Math.max(...sides), Math.min(...sides) - at(x));
+      res.push({ what: `${what}, sharpness ${100 * sharp}`, over });
+    }
+    return res;
+  });
+  for (const o of lines) assert.ok(o.over < 0.012, `${o.what}: a line that sticks out by ${o.over.toFixed(3)}`);
+  return `lines: ${Math.max(...lines.map((o) => o.over)).toFixed(3)}`;
+});
+
+// Skin keeps its fine detail, or it would look like plastic. Only the slider takes it away. And very bright skin, which has next to no colour, gets no patches.
+test(async (page) => {
+  const skin = await page.evaluate(async () => {
+    const hash = (x, y) => { const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return s - Math.floor(s) - 0.5; }, res = [];
+    const spread = (d, w, f) => { let n = 0, m = 0, q = 0; for (let y = 236; y < 300; y++) for (let x = 268; x < 332; x++) { const v = f(d, y * w + x); n++; m += v; q += v * v; } return Math.sqrt(Math.max(q / n - (m / n) ** 2, 0)); };
+    for (const smooth of [0.35, 1]) {
+      const r = await shoot((u, v) => { const k = person(u, v), x = u * 600, y = v * 800; return k === 3 ? [205, 154, 130].map((c) => c * (1 + 0.035 * Math.sin(x * 1.9 + 2 * Math.sin(y * 0.7)) * Math.sin(y * 1.7))) : k === 4 ? [90, 90, 100] : k ? [36, 30, 28] : [120, 124, 128]; }, person, 'g7x', { smooth }, { w: 600, h: 800 });
+      res.push(spread(r.after, r.w, (d, i) => colour(d, i).light) / spread(r.before, r.w, (d, i) => colour(d, i).light));
+    }
+    const r = await shoot((u, v) => { const k = person(u, v), x = Math.floor(u * 600 / 6), y = Math.floor(v * 800 / 6); return k === 3 ? (v < 0.42 ? [244, 239, 236].map((c, i) => c + 18 * hash(x, y) + 3 * hash(x + 31 * i, y)) : [214, 160, 136]) : k === 4 ? [90, 90, 100] : k ? [36, 30, 28] : [120, 124, 128]; }, person, 'g7x', {}, { w: 600, h: 800 });
+    return { detail: res, patches: Math.max(...['x', 'y'].map((k) => spread(r.after, r.w, (d, i) => colour(d, i)[k]) / spread(r.before, r.w, (d, i) => colour(d, i)[k]))) };
+  });
+  assert.ok(skin.detail[0] > 0.85 && skin.detail[0] < 1.25 && skin.detail[1] < 0.75 * skin.detail[0], `fine detail on skin: ${(100 * skin.detail[0]).toFixed(0)}%, smoothed ${(100 * skin.detail[1]).toFixed(0)}%`);
+  assert.ok(skin.patches < 1.4, `the colour of very bright skin varies ${skin.patches.toFixed(2)} times as much as in the photo`);
+  return `skin: ${skin.detail.map((x) => `${(100 * x).toFixed(0)}%`).join(' ')}, patches ${skin.patches.toFixed(2)}`;
 });
 
 // The picture that is saved looks like the one on the screen, whatever size they have.

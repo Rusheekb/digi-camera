@@ -50,10 +50,10 @@ All looks are plain sets of numbers in [`js/looks.js`](js/looks.js). Add your ow
 
 1. **Read** ([`js/scene.js`](js/scene.js), in a background thread): one small neural network finds the people, their skin, hair and clothes, and whether the photo was taken indoors, at night, at golden hour or in daylight. Two more ([`js/faces.js`](js/faces.js)) find each face, its eyes and its lips. From that and the photo itself, digi works out the colour of the light, how bright each face is, and where the sky and the lamps are.
 2. **Decide** ([`js/edit.js`](js/edit.js)): what does this photo lack? More light for the people, more light for everything, another white balance, more contrast, or nothing much. This is the heart of the app, and it is short.
-3. **Clean** ([`js/engine.js`](js/engine.js), [`js/shaders.js`](js/shaders.js)): noise is measured on the full-size photo and removed by that amount. Skin is smoothed a little, glittering pores and small dark dots are toned down, edges are left alone.
+3. **Clean** ([`js/engine.js`](js/engine.js), [`js/shaders.js`](js/shaders.js)): noise is measured on the full-size photo and removed by that amount. Skin is smoothed only a little, so that pores and freckles stay; glittering pores and small dark dots are toned down, edges are left alone.
 4. **Light**: only the broad light of the picture is changed. The shading of a face, the side the sun comes from and all fine detail stay as they are. What the whole picture lacks, everything gets; only the rest goes to the people alone. On outlines, both sides are worked out separately and mixed again, so that nobody gets a halo.
-5. **Colour**: one white balance for the whole picture, so nobody looks pasted in. Skin moves towards its usual colour, lips stay red, vivid clothes keep their colour, leaves get a little less yellow and skies a little deeper.
-6. **Finish**: true black and white where they are missing, some sharpness, less of it on skin.
+5. **Colour**: one white balance for the whole picture, so nobody looks pasted in. Skin keeps its own colour, and only what the light or the camera made too orange, too pink or too grey goes back; lips stay red, vivid clothes keep their colour, leaves get a little less yellow and skies a little deeper.
+6. **Finish**: true black and white where they are missing, some sharpness, less of it on skin and never as a line along an outline.
 
 Steps 3 to 6 run on the graphics chip (WebGL 2) at full resolution. The viewfinder works on a smaller picture, reads the scene more roughly and leaves out the cleaning, so that it keeps up.
 

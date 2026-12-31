@@ -60,22 +60,54 @@ assert.ok(noInfo.light > 0.5 && noInfo.light < 1.05 && rich.light > noInfo.light
 
 // ── Colour: one correction for the whole picture ──
 const warm = [0.02, 0.07], lamp = edit({ tint: warm, place: ROOM }), dusk = edit({ tint: warm, place: { ...DAY, day: 0, golden: 1 } }), blue = edit({ tint: [-0.01, -0.05] }), neutral = edit();
+// White things lose some more of the light that is left. Not in the evening sun, and there is nothing to lose where the light is white or blue.
+assert.ok(lamp.rest[2] > 0.3 && Math.hypot(lamp.rest[0], lamp.rest[1]) > 0.015 && Math.hypot(lamp.rest[0], lamp.rest[1]) < 0.7 * Math.hypot(...warm), `light left under a lamp: ${lamp.rest.map((x) => x.toFixed(3))}`);
+assert.ok(dusk.rest[2] === 0 && blue.rest[2] === 0 && Math.hypot(neutral.rest[0], neutral.rest[1]) < 1e-6, `light that white things lose: evening ${dusk.rest[2]}, blue light ${blue.rest[2]}, white light ${neutral.rest.map((x) => x.toFixed(3))}`);
 assert.ok(lamp.cast[1] > 0.4 * warm[1] && lamp.cast[1] < warm[1], `most of the yellow of a lamp goes, not all of it: ${lamp.cast[1].toFixed(3)} of ${warm[1]}`);
 assert.ok(dusk.cast[1] < 0.5 * lamp.cast[1], `evening light stays warm: ${dusk.cast[1].toFixed(3)}`); assert.match(dusk.told, /evening colours kept/); assert.match(lamp.told, /yellow light removed/);
 assert.ok(dusk.deep < 0.5 * neutral.deep, `evening skies keep their colours: ${dusk.deep.toFixed(2)}, by day ${neutral.deep.toFixed(2)}`);
 const sun = edit({ tint: warm, place: DAY }); assert.ok(sun.cast[1] > 0 && sun.cast[1] < 0.6 * lamp.cast[1], `sunlight by day stays as well: ${sun.cast[1].toFixed(3)}`);
 assert.ok(blue.cast[1] < -0.02 && Math.hypot(...neutral.cast) < 0.004, `blue light ${blue.cast[1].toFixed(3)}, neutral light ${Math.hypot(...neutral.cast).toFixed(3)}`);
-// Skin: orange skin turns to its usual colour, pale skin gets some, and it never leaves the colours that skin has.
-for (const tint of [[0, 0], [0.05, 0.10], [-0.05, -0.05], [0.10, 0.02], [0.02, 0.12]]) for (const look of LOOKS) {
-  const { to } = edit({ tint, seen: [0, 0], place: ROOM }, look.id), much = Math.hypot(...to), hue = Math.atan2(to[1], to[0]) * 180 / Math.PI;
-  assert.ok(much > 0.08 && much < 0.19 && hue > 36 && hue < 58, `${look.name}, skin in a light of ${tint}: colour ${much.toFixed(3)}, ${hue.toFixed(0)} degrees`);
+// Skin: what is a colour that skin has stays as it is, whatever it is.
+const skinOf = (hue, much, more = {}, look = 'g7x', over = {}) => {
+  const s = scene({ seen: [0, 0], ...more }); s.skin.u = much * Math.cos(hue); s.skin.v = much * Math.sin(hue); const V = plan(s, { ...lookParams(look), ...over }), [a, b] = V.from, [c, d] = V.turn;
+  return { V, hue: Math.atan2(V.to[1], V.to[0]), much: Math.hypot(...V.to), moved: Math.hypot(V.to[0] - V.from[0], V.to[1] - V.from[1]), white: Math.hypot(V.to[0] - a * c + b * d, V.to[1] - a * d - b * c) };      // white: the colour that something white gets from it
+};
+const shade = { face: 0.36, sky: 0.88 }, tell = (o) => `hue ${o.hue.toFixed(2)}, colour ${o.much.toFixed(3)}`;
+for (const [more, much] of [[{}, [0.08, 0.1, 0.12]], [shade, [0.105, 0.115]]]) for (const hue of [0.77, 0.82, 0.88, 0.91]) for (const c of much) { const o = skinOf(hue, c, more); assert.ok(o.moved < 0.003, `skin of a natural colour (hue ${hue}, colour ${c}) becomes ${tell(o)}`); }
+// Tanned and brown skin keeps its warmth, also where the app adds light: with a firmer limit people looked grey, and judges who did not know which was which liked them less.
+for (const [more, much] of [[{}, 0.125], [shade, 0.14], [{ deep: 1, fair: 0, face: 0.45 }, 0.15]]) { const o = skinOf(0.8, much, more); assert.ok(o.much > 0.96 * much, `warm skin of colour ${much} becomes ${tell(o)}`); }
+// Pale skin stays pale, but not grey: it gets a little more of the colour it has, also where it was nearly burnt out. In the shade it is the shade that took the colour: there it gets more. What is white stays white.
+{
+  const [pale, bright, grey] = [{}, { face: 0.93, back: 0.8, shirt: 0.9 }, shade].map((more) => skinOf(0.8, 0.035, more));
+  assert.ok(pale.much > 0.045 && pale.much < 0.065 && bright.much > 0.045 && bright.much < 0.065 && grey.much > 0.06 && grey.much < 0.11, `pale skin: ${tell(pale)}, nearly burnt out ${tell(bright)}, in the shade ${tell(grey)}`);
+  for (const [what, o, most] of [['pale skin', pale, 0.002], ['skin that is nearly burnt out', bright, 0.002], ['no colour at all', skinOf(0.8, 0.012, { face: 0.93 }), 0.002], ['skin in the shade', grey, 0.04]]) assert.ok(o.white < most, `${what}: something white gets a colour of ${o.white.toFixed(4)}`);
 }
+// Yellow light that is taken out of a room must not turn people pink: who looked natural in the photo still does.
+for (const place of [ROOM, DAY]) for (const hue of [0.70, 0.76, 0.85]) { const o = skinOf(hue, 0.09, { seen: [0.005, 0.045], tint: [0.005, 0.045], place }), [a, b] = o.V.from; assert.ok(Math.atan2(b, a) < hue - 0.08 && o.hue > Math.min(hue, 0.76) - 0.07, `yellow light goes, skin of hue ${hue} would get hue ${Math.atan2(b, a).toFixed(2)} and becomes ${tell(o)}`); }
+// Only under a red lamp cloth can be mistaken for skin and the other way round. An orange shirt in a hall with warm lamps is a shirt.
+{ const bar = { face: 0.32, back: 0.12, shirt: 0.2, place: { ...ROOM, night: 1 } }, [red, orange] = [0.35, 0.78].map((hue) => skinOf(hue, 0.28, bar).V.neon); assert.ok(red > 0.9 && orange === 0, `cloth counts as skin: under a red lamp ${red.toFixed(2)}, in a warm hall ${orange.toFixed(2)}`); }
+// Pink, yellow and orange skin goes back most of the way, all the more where the app adds light; it does not jump, and pinker stays pinker.
+for (const look of LOOKS) for (const much of [0.06, 0.12, 0.2]) for (const more of [{}, shade]) {
+  const pink = skinOf(0.25, much, more, look.id), yellow = skinOf(1.45, much, more, look.id); let last = null;
+  assert.ok(pink.hue > (much < 0.15 ? 0.58 : 0.41) && pink.hue < 0.75 && yellow.hue < (much < 0.15 ? 1.18 : 1.30) && yellow.hue > 0.90 && Math.max(pink.much, yellow.much) < 0.2, `${look.name}: pink skin of colour ${much} becomes ${tell(pink)}, yellow skin ${tell(yellow)}`);
+  for (let hue = 0; hue < 1.6; hue += 0.02) { const o = skinOf(hue, much, more, look.id); if (last) assert.ok(o.hue > last.hue - 1e-6 && Math.abs(o.hue - last.hue) < 0.06, `${look.name}: skin of hue ${(hue - 0.02).toFixed(2)} and ${hue.toFixed(2)} becomes ${tell(last)} and ${tell(o)}`); last = o; }
+}
+{ const [good, lit] = [{}, shade].map((more) => skinOf(0.8, 0.28, more)); assert.ok(good.much < 0.215 && lit.much < good.much - 0.015 && lit.much > 0.12, `orange skin of colour 0.28: ${tell(good)}; where light is added ${tell(lit)}`); }
+{ const [pale, usual, brown] = [0, 0.5, 1].map((tan) => skinOf(0.8, 0.11, {}, 'g7x', { tan })); assert.ok(pale.much < 0.92 * usual.much && brown.much > 1.08 * usual.much, `Tan: ${tell(pale)}; ${tell(usual)}; ${tell(brown)}`); }
+{ const s = skinOf(-0.6, 0.30); assert.ok(s.moved > 0.03 && s.moved < 0.12, `under a violet lamp people stay violet in part: ${tell(s)}, moved by ${s.moved.toFixed(3)}`); }
 
-// In a room where everything is orange, skin in its usual colour would look grey: it keeps some of that colour. If only the person is orange, it goes.
+// In a room where everything is orange that is the point of the photo: less light is added there, and skin keeps some of that colour, or it would look grey.
 {
   const room = { face: 0.42, tint: [0.14, 0.14], colours: 0, seen: [0.04, 0.04], place: ROOM }, all = scene(room), only = scene(room); for (let i = 0; i < only.probe.length; i += PROBE) if (!only.probe[i + 1]) only.probe[i + 5] = only.probe[i + 6] = 0;
-  const [more, less] = [only, all].map((s) => plan(s, lookParams('g7x'))); assert.ok(less.all + less.people < 0.8 * (more.all + more.people) && less.skin < 0.7 * more.skin, `light in an orange room ${(less.all + less.people).toFixed(2)}, in a white one ${(more.all + more.people).toFixed(2)}`);      // and it gets less light: there the light is the point of the photo
-  const [a, b] = [all, only].map((s) => Math.hypot(...plan(s, lookParams('g7x')).to)); assert.ok(a > b + 0.015 && a < 0.225, `skin in an orange room: ${a.toFixed(3)}, in a white one ${b.toFixed(3)}`);
+  const [more, less] = [only, all].map((s) => plan(s, lookParams('g7x'))), [a, b] = [less, more].map((V) => Math.hypot(...V.to)); assert.ok(less.all + less.people < 0.8 * (more.all + more.people), `light in an orange room ${(less.all + less.people).toFixed(2)}, in a white one ${(more.all + more.people).toFixed(2)}`);
+  assert.ok(a > b && a > 0.17 && a < 0.24, `skin in an orange room: ${a.toFixed(3)}, in a white one ${b.toFixed(3)}`);
+}
+
+// Haze: a grey veil over everything goes. If the darkest there is lies on somebody's skin, it is a shadow and stays.
+{
+  const hazy = (part) => { const s = scene({ face: 0.45 }); for (let i = 0; i < s.probe.length; i += PROBE) s.probe[i] = Math.max(s.probe[i], s.probe[i + 3] > 0.6 ? part : 0.30); return plan(s, lookParams('g7x')).veil; }, veil = hazy(0.45), shadow = (() => { const s = scene({ face: 0.45 }); let k = 0; for (let i = 0; i < s.probe.length; i += PROBE) s.probe[i] = s.probe[i + 3] > 0.6 ? (k++ % 3 ? 0.45 : 0.22) : Math.max(s.probe[i], 0.30); return plan(s, lookParams('g7x')).veil; })();
+  assert.ok(veil > 0.012 && shadow < 0.3 * 0.22 ** 3 + 1e-6, `haze taken away: ${veil.toFixed(4)}, with a shadow on skin ${shadow.toFixed(4)}`);
 }
 
 // ── What must not change ──
