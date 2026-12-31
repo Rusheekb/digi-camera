@@ -3,7 +3,7 @@ import { Reader } from './reader.js';
 import { CameraView } from './camera.js';
 import { EditorView } from './editor.js';
 import { Roll } from './roll.js';
-import { $, toast } from './util.js';
+import { toast } from './util.js';
 
 const app = {
   engine: null,
@@ -42,10 +42,9 @@ try {
 
 if (app.engine) {
   app.engine.onrestore = () => app.views.convert.renderSoon();
-  app.engine.helper = app.reader = new Reader();
+  app.reader = new Reader();
   app.reader.onchange = () => app.views.convert?.badge();
   app.reader.onready = () => app.views.convert?.readAgain();
-  app.reader.onmore = () => app.views.convert?.renderSoon();
   app.roll = new Roll(app);
   app.views.camera = new CameraView(app);
   app.views.convert = new EditorView(app);

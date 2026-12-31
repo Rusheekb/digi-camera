@@ -6,9 +6,9 @@ import { readFile } from 'node:fs/promises';
 import { boot, sample } from './boot.mjs';
 
 const app = await boot();
-const only = process.argv[2];      // part of a name: run just those
+const only = process.argv[2] || '', [part, parts] = /^\d+\/\d+$/.test(only) ? only.split('/').map(Number) : [];      // part of a name: run just those; 1/3: the first of three parts, to run side by side
 const tests = [];
-const test = (name, run) => { if (!only || name.includes(only)) tests.push([name, run]); };
+let count = 0; const test = (name, run) => { if (parts ? count++ % parts === part - 1 : name.includes(only)) tests.push([name, run]); };
 const camera = (page) => page.waitForFunction(() => window.digi.views.camera.active && window.digi.views.camera.scene, null, { timeout: 20000 });
 const shots = (page, n, ms = 30000) => page.waitForFunction((n) => window.digi.roll.photos.length === n && !window.digi.views.camera.busy, n, { timeout: ms });
 const toastText = (page) => page.textContent('#toast');
@@ -197,7 +197,7 @@ test('a download that stalls does not hold up the photo', async () => {
   await ctx.close();
 });
 
-test('a download that fails is tried again, and the photo on the screen gets its flash', async () => {
+test('a download that fails is tried again, and the photo on the screen gets its light', async () => {
   let n = 0;
   const { page, ctx } = await app.open({ path: '#convert', before: (page, ctx) => ctx.route('**/model/people.bin', (route) => (n++ < 3 ? route.abort() : route.continue())) });
   await page.waitForFunction(() => window.digi.reader.state === 'failed');
@@ -236,7 +236,7 @@ test('a photo waits for a second download when data is coming in', async () => {
   let n = 0; const url = await slowly('model/people.bin', 4000);
   const { page, ctx } = await app.open({ path: '#convert', before: (page, ctx) => ctx.route('**/model/people.bin', (route) => (n++ ? route.continue({ url }) : route.abort())) });
   await page.waitForFunction(() => window.digi.reader.state === 'failed');
-  assert.equal(await page.evaluate(() => window.digi.reader.soon()), true, 'the flash is worth some seconds');
+  assert.equal(await page.evaluate(() => window.digi.reader.soon()), true, 'the light on people is worth some seconds');
   await ctx.close();
 });
 
@@ -257,7 +257,7 @@ test('when the connection is back, earlier failures do not count', async () => {
     await page.waitForFunction(() => window.digi.views.convert.item?.scene, null, { timeout: 15000 });
     await page.evaluate(() => { const r = window.digi.reader; clearTimeout(r.timer); r.timer = 0; r.missed = r.tries = 4; });      // some minutes later: it has given up
     back = true; await page.evaluate(() => dispatchEvent(new Event('online')));      // and the first download after that breaks off as well
-    await page.waitForFunction(() => window.digi.views.convert.item.scene.people, null, { timeout: 15000 }).catch(() => assert.fail(`${file}: no flash although the connection is back`));
+    await page.waitForFunction(() => window.digi.views.convert.item.scene.people, null, { timeout: 15000 }).catch(() => assert.fail(`${file}: nobody found although the connection is back`));
     await ctx.close();
   }));
 });
@@ -387,6 +387,9 @@ test('full storage locks nobody out, not even with an update waiting', async () 
   const { now } = await stored(), next = 'digi-app-1';      // a second version, ready to be used
   await page.evaluate(async ([now, next]) => {
     const from = await caches.open(now), to = await caches.open(next); for (const r of await from.keys()) await to.put(r, await from.match(r));
+    // The version in use has a file that the server and the next version no longer have.
+    const js = (text) => new Response(text, { headers: { 'content-type': 'text/javascript', 'cache-control': 'no-cache' } });
+    await from.put('js/gone.js', js(await (await from.match('js/util.js')).text())); await from.put('js/util.js', js("export * from './gone.js';"));
     await (await caches.open('digi-state')).put('state', new Response(JSON.stringify({ now, next })));
   }, [now, next]);
   const { usage } = await page.evaluate(() => navigator.storage.estimate());
@@ -403,38 +406,26 @@ test('a network that is damaged or from another version is fetched again', async
   let n = 0;
   const { page, ctx } = await app.open({ path: '#roll', before: (page, ctx) => ctx.route('**/model/find.bin', async (route) => { const res = await route.fetch(), body = await res.body(); await route.fulfill({ response: res, body: n++ ? body : body.subarray(0, body.length - 64) }); }) });
   const sizes = () => page.evaluate(async () => { const c = await caches.open('digi-model-2'), out = {}; for (const r of await c.keys()) out[r.url.split('/').pop()] = (await (await c.match(r)).arrayBuffer()).byteLength; return out; });
-  await page.waitForFunction(() => window.digi.reader.more === 1, null, { timeout: 20000 }); await page.waitForTimeout(300);
-  const right = await sizes(); assert.equal(right['find.bin'], 222100); assert.equal(Object.keys(right).length, 4);
+  await page.waitForFunction(() => window.digi.reader.state === 'ready', null, { timeout: 20000 }); await page.waitForTimeout(300);
+  const right = await sizes(); assert.equal(right['find.bin'], 222100); assert.equal(Object.keys(right).length, 3);
   await page.evaluate(async () => { const c = await caches.open('digi-model-2'), r = (await c.keys()).find((r) => /people/.test(r.url)); await c.put(r, new Response(new Uint8Array(1000))); });
-  await page.reload(); await page.waitForFunction(() => window.digi?.reader.more === 1, null, { timeout: 20000 }); await page.waitForTimeout(300);
-  assert.deepEqual(await sizes(), right);
+  await page.evaluate(async () => (await caches.open('digi-model-2')).put('model/shape.bin', new Response(new Uint8Array(1000))));      // what an earlier version needed
+  await page.reload(); await page.waitForFunction(() => window.digi?.reader.state === 'ready', null, { timeout: 20000 }); await page.waitForTimeout(300);
+  assert.deepEqual(await sizes(), right, 'whole again, and nothing left over');
   await ctx.close();
 });
 
-test('the second look comes when it can: nothing waits for it for long, and it is made up for', async () => {
-  let go; const wait = new Promise((r) => { go = r; }); let asked = 0;
-  const { page, ctx, errors } = await app.open({ path: '#convert', before: (page, ctx) => ctx.route('**/model/shape.bin', async (route) => { asked++; await wait; await route.continue().catch(() => {}); }) });
-  await page.waitForFunction(() => window.digi.reader.state === 'ready', null, { timeout: 20000 });
+test('the editor says what it did, for each photo and each look', async () => {
+  const { page, ctx, errors } = await app.open({ path: '#convert' });
   await page.setInputFiles('#edFile', [await sample(page)]);
-  await page.waitForFunction(() => window.digi.views.convert.item?.scene, null, { timeout: 20000 });
-  assert.ok(await page.evaluate(() => { const c = document.querySelector('#edCanvas'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let s = 0; for (let i = 0; i < d.length; i += 404) s += d[i]; return s > 0; }), 'the first look is on the screen at once');
-  const t = Date.now(); await page.click('#edSave'); await shots(page, 1, 60000);
-  assert.ok(Date.now() - t < 35000, `saving took ${Date.now() - t} ms`); assert.ok(await brightness(page) > 5);
-  assert.equal(await page.evaluate(() => window.digi.views.convert.item.scene.calm?.who), undefined, 'saved without the second look');
-  go(); await page.waitForFunction(() => window.digi.reader.more === 1, null, { timeout: 40000 });
-  await page.waitForFunction(() => { const { calm } = window.digi.views.convert.item.scene; return calm?.on && calm.who; }, null, { timeout: 40000 });      // without a tap
-  assert.ok(asked <= 2, 'given up when nothing comes, and tried again'); assert.deepEqual(errors, []);
-  await ctx.close();
-});
-
-test('a download for the second look that fails is tried again, at the latest with the next photo', async () => {
-  let n = 0;
-  const { page, ctx } = await app.open({ path: '#convert', before: (page, ctx) => ctx.route('**/model/shape.bin', (route) => (n++ ? route.continue() : route.abort())) });
-  await page.waitForFunction(() => window.digi.reader.state === 'ready', null, { timeout: 20000 }); await page.waitForTimeout(500);
-  assert.equal(n, 1); assert.ok(await page.evaluate(() => window.digi.reader.more < 1));
-  await page.setInputFiles('#edFile', [await sample(page)]);
-  await page.waitForFunction(() => window.digi.views.convert.item?.scene?.calm?.who !== undefined, null, { timeout: 40000 });
-  assert.equal(n, 2);
+  const text = (re, ms = 20000) => page.waitForFunction((re) => { const b = document.querySelector('#edBadge'); return !b.hidden && new RegExp(re).test(b.textContent); }, re, { timeout: ms });
+  await text('LIGHT'); await page.waitForFunction(() => document.querySelector('#edBadge').hidden, null, { timeout: 8000 });      // for a moment, then the picture is free
+  await page.click('#edLooks button:text-is("Clean")'); await text('NO LIGHT|GOOD LIGHT', 6000);
+  const at = await page.locator('#edFrame').boundingBox(); await page.click('#edFrame', { position: { x: at.width * 0.5, y: at.height * 0.85 } });
+  await page.click('#edLooks button:text-is("G7X")'); await text('LIGHT', 6000);
+  await page.evaluate(() => { const r = document.querySelector('#edRange'); r.value = 0.1; r.dispatchEvent(new Event('input')); });      // now the note may be wrong
+  await page.waitForFunction(() => document.querySelector('#edBadge').hidden, null, { timeout: 1500 });
+  assert.deepEqual(errors, []);
   await ctx.close();
 });
 
@@ -444,7 +435,7 @@ test('works offline and on a connection that hangs, next to other apps', async (
   await page.evaluate(() => caches.open('someone-elses'));
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.waitForFunction(async () => (await (await caches.open((await caches.keys()).find((k) => /^digi-app/.test(k)))).keys()).length > 15, null, { timeout: 15000 });
-  await page.waitForFunction(() => window.digi.reader.more === 1, null, { timeout: 20000 });
+  await page.waitForFunction(() => window.digi.reader.state === 'ready', null, { timeout: 20000 });
   await page.waitForTimeout(500);
   assert.ok((await page.evaluate(() => caches.keys())).includes('someone-elses'), 'caches of other apps stay');
   app.server.kill('SIGSTOP');      // accepts connections, never answers
@@ -455,7 +446,7 @@ test('works offline and on a connection that hangs, next to other apps', async (
   app.server.kill('SIGKILL');      // no connection at all
   await page.waitForTimeout(300);
   await page.reload({ timeout: 20000 });
-  await page.waitForFunction(() => window.digi?.reader.more === 1, null, { timeout: 20000 });
+  await page.waitForFunction(() => window.digi?.reader.state === 'ready', null, { timeout: 20000 });
   await ctx.close();
 });
 

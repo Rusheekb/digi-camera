@@ -3,8 +3,8 @@
 // it opens, a newer version is looked for in the background. Once all of it has
 // arrived, it is used from the next start on. Nothing needs a version number for
 // that, but every file the app loads has to be in this list.
-const SHELL = ['index.html', 'css/app.css', 'js/main.js', 'js/engine.js', 'js/shaders.js', 'js/looks.js', 'js/scene.js', 'js/reader.js',
-  'js/worker.js', 'js/segment.js', 'js/faces.js', 'js/shape.js', 'js/light.js', 'js/relight.js', 'js/blend.js', 'js/calm.js', 'js/shine.js', 'js/maths.js', 'js/nn.js',
+const SHELL = ['index.html', 'css/app.css', 'js/main.js', 'js/engine.js', 'js/shaders.js', 'js/looks.js', 'js/edit.js', 'js/scene.js', 'js/reader.js',
+  'js/worker.js', 'js/segment.js', 'js/faces.js', 'js/maths.js', 'js/nn.js',
   'js/camera.js', 'js/editor.js', 'js/roll.js', 'js/util.js', 'model/nn.wasm',
   'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
 const STATE = 'digi-state';      // which of the caches is in use, and which one is next
@@ -75,7 +75,7 @@ self.addEventListener('fetch', (e) => {
   const req = e.request, url = new URL(req.url), home = new URL('./', location).pathname, path = url.pathname.slice(home.length);
   if (req.method !== 'GET' || url.origin !== location.origin || !url.pathname.startsWith(home)) return;
   const page = req.mode === 'navigate';
-  if (page ? path !== '' && path !== 'index.html' : !SHELL.includes(path)) return;
+  if (page ? path !== '' && path !== 'index.html' : !SHELL.includes(path) && !path.startsWith('js/')) return;      // js: an earlier version may still be in use, with files that this one no longer has
   e.respondWith(answer(req, page));
   if (page) e.waitUntil(look().catch(() => {}));      // no connection: next time
 });

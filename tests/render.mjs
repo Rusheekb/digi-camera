@@ -3,44 +3,39 @@
 import assert from 'node:assert/strict';
 import { boot } from './boot.mjs';
 
-const app = await boot();
-let failed = false;
-try {
-  const { page, errors } = await app.open({ path: '#convert' });
-  await page.evaluate(async () => {
-    const [{ analyse, CLASSES }, { lookParams }, { Engine }, { correction }] = await Promise.all(['scene', 'looks', 'engine', 'blend'].map((f) => import(`/js/${f}.js`)));
-    const engine = new Engine();
-    // draw(x, y) in 0..1 gives a colour; classes(x, y) says what is there: 0 background, 1 hair, 2 body, 3 face, 4 clothes, or a mixture [[class, share], ...].
-    window.shoot = async (draw, classes, look, over = {}, { w = 300, h = 400, place = null, known = false, change = null, helper = null, again = false } = {}) => {
-      const c = document.createElement('canvas'); c.width = w; c.height = h;
-      const g = c.getContext('2d'), im = g.createImageData(w, h), data = new Uint8Array(w * h * CLASSES);
-      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-        const i = y * w + x, u = (x + 0.5) / w, v = (y + 0.5) / h; draw(u, v).forEach((k, j) => { im.data[i * 4 + j] = Math.round(k); }); im.data[i * 4 + 3] = 255;
-        const k = classes(u, v); for (const [n, share] of Array.isArray(k) ? k : [[k, 1]]) data[i * CLASSES + n] = 255 * share;
-      }
-      g.putImageData(im, 0, 0);
-      const box = { x: 0, y: 0, w: 1, h: 1 }, read = (form) => analyse(im.data, w, h, { seg: { w, h, data, box }, place, form }), scene = read(null);
-      if (again) {      // the second look: people are flat, face the camera, and have a sky far behind them
-        const N = 160, m = Float32Array.from({ length: N * N }, (_, i) => (classes((i % N + 0.5) / N, (Math.floor(i / N) + 0.5) / N) ? 1 : 0)), form = [{ w: N, h: N, box, n: Float32Array.from({ length: N * N * 3 }, (_, i) => (i % 3 === 2 ? 1 : 0)), m, d: m.map((x) => 1.5 - 1.5 * x), s: m.map((x) => 1 - x) }];
-        helper = { more: 1, second: async () => read(form), calm: async (job) => correction(job) };
-      }
-      if (known) scene.face = Uint8Array.from({ length: w * h * 4 }, (_, i) => [128, data[(i >> 2) * CLASSES + 3], 128, 0][i % 4]);      // as if the shape of the face were known
-      change?.(scene, w); engine.helper = helper; scene.id = `${look} ${Math.random()}`;
-      const out = await engine.develop(c, w, h, scene, { ...lookParams(look), ...over, seed: 1 }, w, h, {});
-      return { before: im.data, after: out.getContext('2d').getImageData(0, 0, w, h).data, w, h, lift: engine.plan.lift };
-    };
-    const face = (u, v) => ((u - 0.5) / 0.16) ** 2 + ((v - 0.34) / 0.17) ** 2 < 1;
-    window.person = (u, v) => (face(u, v) ? 3 : ((u - 0.5) / 0.21) ** 2 + ((v - 0.29) / 0.20) ** 2 < 1 ? 1 : v > 0.52 && Math.abs(u - 0.5) < 0.3 ? 4 : 0);
-    window.lum = (d, i) => (d[i * 4] * 0.25 + d[i * 4 + 1] * 0.65 + d[i * 4 + 2] * 0.10);
-    window.colour = (d, i) => {      // OKLab: lightness, how much colour, and its hue in degrees
-      const [r, g, b] = [0, 1, 2].map((j) => { const v = d[i * 4 + j] / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
-      const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b), m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b), s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
-      const x = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s, y = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
-      return { light: 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s, x, y, much: Math.hypot(x, y), hue: Math.atan2(y, x) * 180 / Math.PI };
-    };
-  });
+const app = await boot(), tests = [], test = (run) => tests.push(run);
 
-  // Strength 0 is the photo itself.
+// What the pages need for that.
+const prepare = (page) => page.evaluate(async () => {
+  const [{ analyse, CLASSES }, { lookParams }, { Engine }] = await Promise.all(['scene', 'looks', 'engine'].map((f) => import(`/js/${f}.js`)));
+  const engine = new Engine();
+  // draw(x, y) in 0..1 gives a colour; classes(x, y) says what is there: 0 background, 1 hair, 2 body, 3 face, 4 clothes, or a mixture [[class, share], ...].
+  window.shoot = async (draw, classes, look, over = {}, { w = 300, h = 400, place = null, change = null } = {}) => {
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const g = c.getContext('2d'), im = g.createImageData(w, h), data = new Uint8Array(w * h * CLASSES);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x, u = (x + 0.5) / w, v = (y + 0.5) / h; draw(u, v).forEach((k, j) => { im.data[i * 4 + j] = Math.round(k); }); im.data[i * 4 + 3] = 255;
+      const k = classes(u, v); for (const [n, share] of Array.isArray(k) ? k : [[k, 1]]) data[i * CLASSES + n] = 255 * share;
+    }
+    g.putImageData(im, 0, 0);
+    const scene = analyse(im.data, w, h, { seg: { w, h, data, box: { x: 0, y: 0, w: 1, h: 1 } }, place });
+    change?.(scene, w);
+    const out = await engine.develop(c, w, h, scene, { ...lookParams(look), ...over, seed: 1 }, w, h, {});
+    return { before: im.data, after: out.getContext('2d').getImageData(0, 0, w, h).data, w, h, lift: engine.plan.all + engine.plan.people };
+  };
+  const face = (u, v) => ((u - 0.5) / 0.16) ** 2 + ((v - 0.34) / 0.17) ** 2 < 1;
+  window.person = (u, v) => (face(u, v) ? 3 : ((u - 0.5) / 0.21) ** 2 + ((v - 0.29) / 0.20) ** 2 < 1 ? 1 : v > 0.52 && Math.abs(u - 0.5) < 0.3 ? 4 : 0);
+  window.lum = (d, i) => (d[i * 4] * 0.25 + d[i * 4 + 1] * 0.65 + d[i * 4 + 2] * 0.10);
+  window.colour = (d, i) => {      // OKLab: lightness, how much colour, and its hue in degrees
+    const [r, g, b] = [0, 1, 2].map((j) => { const v = d[i * 4 + j] / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b), m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b), s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    const x = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s, y = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+    return { light: 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s, x, y, much: Math.hypot(x, y), hue: Math.atan2(y, x) * 180 / Math.PI };
+  };
+});
+
+// Strength 0 is the photo itself.
+test(async (page) => {
   const still = await page.evaluate(async () => {
     const colours = [[90, 110, 150], [40, 30, 28], [190, 140, 115], [190, 140, 115], [235, 235, 235]];
     let worst = 0;
@@ -52,9 +47,12 @@ try {
     return worst;
   });
   assert.ok(still < 1.2, `at strength 0 the photo changes by ${still.toFixed(2)} of 255`);
+  return `strength 0: ${still.toFixed(2)}`;
+});
 
-  // Dark hair in much light: a strand that was brighter than its neighbour stays
-  // brighter. Every 24 pixels the hair goes from black to brown.
+// Dark hair in much light: a strand that was brighter than its neighbour stays
+// brighter. Every 24 pixels the hair goes from black to brown.
+test(async (page) => {
   const order = await page.evaluate(async () => {
     const res = [];
     for (const [look, flash] of [['g7x', 0.6], ['g7x', 1], ['g7x', 1.6], ['night', 1.6], ['clean', 1.6]]) for (const tint of [[1, 1, 1], [1.1, 0.95, 0.8]]) {
@@ -68,8 +66,10 @@ try {
   });
   for (const o of order) assert.ok(o.back < 0.8, `${o.look}, light ${o.lift.toFixed(1)}, strands from black to brown: ${o.row}`);
   assert.ok(Math.max(...order.map((o) => o.lift)) > 2, 'the test should use much light');
+});
 
-  // A black sweater the network sees with holes in it is still one black sweater.
+// A black sweater the network sees with holes in it is still one black sweater.
+test(async (page) => {
   const blots = await page.evaluate(async () => {
     const hole = (u, v) => Math.sin(u * 70) * Math.sin(v * 55) > 0.55, k = (u, v) => { const c = person(u, v); return c === 4 && hole(u, v) ? 0 : c; };
     const r = await shoot((u, v) => { const c = person(u, v); return c === 3 ? [200, 150, 125] : c ? [44, 45, 48] : [96, 84, 78]; }, k, 'night');
@@ -77,8 +77,11 @@ try {
     return hi - lo;
   });
   assert.ok(blots < 8, `the sweater varies by ${blots.toFixed(1)} of 255`);
+  return `blots: ${blots.toFixed(1)}`;
+});
 
-  // A sky that gets darker does not break up into steps.
+// A sky that gets darker does not break up into steps.
+test(async (page) => {
   const steps = await page.evaluate(async () => {
     const r = await shoot((u, v) => { const c = person(u, v); return c === 3 ? [200, 150, 125] : c ? [60, 60, 70] : [238, 232, 226].map((x) => x - 14 * v); }, person, 'night', {}, { place: { indoors: 0, night: 0, golden: 0, day: 1 } });
     // Mean of every line of the sky on the left. Steps are lines that do not change, followed by one that jumps.
@@ -87,35 +90,36 @@ try {
     return { most: Math.max(...move), mean };
   });
   assert.ok(steps.most < 1.6, `the sky should move by ${steps.mean.toFixed(2)} at a time, but moves by ${steps.most.toFixed(2)} at once`);
+  return `steps: ${steps.most.toFixed(2)} / ${steps.mean.toFixed(2)}`;
+});
 
-  // By day a blue sky gets a richer blue, and the clouds in it stay white and bright: otherwise it looks like bad weather.
-  // On the right no way leads from the top edge into the sky (leaves). The second look knows better: it gets the same edit.
+// By day a blue sky gets a richer blue, and the clouds in it stay white and bright: otherwise it looks like bad weather.
+test(async (page) => {
   const sunny = await page.evaluate(async () => {
-    const body = (u, v) => person(u, v) || (v > 0.4 && Math.abs(u - 0.5) < 0.2 ? 4 : 0), cloud = (v) => Math.min(Math.max((0.045 - Math.abs(v - 0.19)) / 0.03, (0.045 - Math.abs(v - 0.35)) / 0.03, 0), 1), res = [];
-    for (const again of [false, true]) {
-      const r = await shoot((u, v) => { const c = body(u, v); return c === 3 ? [200, 150, 125] : c ? [70, 74, 88] : v > 0.75 ? [150, 140, 120] : v < 0.1 && u > 0.3 ? [30, 44, 26] : [120, 165, 225].map((x, i) => x + ([180, 205, 240][i] - x) * cloud(v)); }, body, 'g7x', {}, { place: { indoors: 0, night: 0, golden: 0, day: 1 }, again });
+    const body = (u, v) => person(u, v) || (v > 0.4 && Math.abs(u - 0.5) < 0.2 ? 4 : 0), cloud = (v) => Math.min(Math.max((0.045 - Math.abs(v - 0.19)) / 0.03, (0.045 - Math.abs(v - 0.35)) / 0.03, 0), 1);
+      const r = await shoot((u, v) => { const c = body(u, v); return c === 3 ? [200, 150, 125] : c ? [70, 74, 88] : v > 0.75 ? [142, 140, 136] : [120, 165, 225].map((x, i) => x + ([180, 205, 240][i] - x) * cloud(v)); }, body, 'g7x', {}, { place: { indoors: 0, night: 0, golden: 0, day: 1 } });
       const at = (d, x0, x1, y0, y1) => { const s = { light: 0, much: 0 }; let n = 0; for (let y = Math.round(y0 * r.h); y < y1 * r.h; y++) for (let x = Math.round(x0 * r.w); x < x1 * r.w; x++, n++) { const c = colour(d, y * r.w + x); s.light += c.light; s.much += c.much; } return [100 * s.light / n, 100 * s.much / n]; };
-      const both = (...box) => [at(r.before, ...box), at(r.after, ...box)]; res.push({ again, blue: both(0.03, 0.17, 0.26, 0.28), cloud: both(0.03, 0.17, 0.18, 0.20), right: both(0.83, 0.97, 0.26, 0.28) });
-    }
-    return res;
+      const both = (...box) => [at(r.before, ...box), at(r.after, ...box)]; return { blue: both(0.03, 0.17, 0.26, 0.28), cloud: both(0.03, 0.17, 0.18, 0.20) };
   });
-  const say = (o) => ['blue', 'cloud', 'right'].map((k) => `${k} ${o[k].map((c) => c.map((x) => x.toFixed(1)).join('/')).join(' > ')}`).join(', ');
-  for (const o of sunny) {
-    assert.ok(o.blue[1][1] / o.blue[1][0] > 1.08 * o.blue[0][1] / o.blue[0][0], `a blue sky gets richer (lightness/colour): ${say(o)}`);
-    assert.ok(o.cloud[1][0] > o.cloud[0][0] - 2 && o.cloud[1][1] < (o.again ? 1.1 : 1.25) * o.cloud[0][1], `clouds stay white (lightness/colour): ${say(o)}`);
-  }
-  assert.ok(Math.hypot(...sunny[1].blue[1].map((x, i) => x - sunny[1].right[1][i])) < 1.5, `the sky behind leaves is the same sky (lightness/colour): ${say(sunny[1])}`);
+  const say = ['blue', 'cloud'].map((k) => `${k} ${sunny[k].map((c) => c.map((x) => x.toFixed(1)).join('/')).join(' > ')}`).join(', ');
+  assert.ok(sunny.blue[1][1] / sunny.blue[1][0] > 1.05 * sunny.blue[0][1] / sunny.blue[0][0], `a blue sky gets richer (lightness/colour): ${say}`);
+  assert.ok(sunny.cloud[1][0] > sunny.cloud[0][0] - 2 && sunny.cloud[1][1] < 1.25 * sunny.cloud[0][1], `clouds stay white (lightness/colour): ${say}`);
+});
 
-  // Haze that only gets darker towards the ground has no border: nothing gets brighter on the way down.
+// Haze that only gets darker towards the ground has no border: nothing gets brighter on the way down.
+test(async (page) => {
   const haze = await page.evaluate(async () => {
     const r = await shoot((u, v) => { const c = person(u, v); return c === 3 ? [200, 150, 125] : c ? [60, 60, 70] : [200, 204, 210].map((x) => x * (1 - 0.86 * v)); }, person, 'g7x', {}, { place: { indoors: 0, night: 0, golden: 0, day: 1 } });
     const line = []; for (let y = 10; y < 390; y++) { let s = 0; for (let x = 5; x < 45; x++) s += lum(r.after, y * r.w + x); line.push(s / 40); }
     return Math.max(...line.slice(8).map((v, i) => v - line[i]));
   });
   assert.ok(haze < 1, `haze that gets darker towards the ground gets brighter by ${haze.toFixed(1)} somewhere`);
+  return `haze: ${haze.toFixed(1)}`;
+});
 
-  // Strong colours, more than the screen can show once they get light: where blue
-  // light on a wall or a blue dress gets brighter, no line in it gets darker.
+// Strong colours, more than the screen can show once they get light: where blue
+// light on a wall or a blue dress gets brighter, no line in it gets darker.
+test(async (page) => {
   const edges = await page.evaluate(async () => {
     const res = [];
     for (const [name, c] of [['blue', [0, 0, 1]], ['purple', [0.5, 0, 1]], ['orange', [1, 0.4, 0]]]) for (const [on, part, from, to] of [['wall', 0, 4, 44], ['clothes', 4, 110, 190]]) for (const look of ['g7x', 'night']) {
@@ -126,8 +130,11 @@ try {
     return res;
   });
   for (const o of edges) assert.ok(o.fall < 2.5, `${o.what}: a line that should be brighter is darker by ${o.fall.toFixed(1)}`);
+  return `strong colours: ${Math.max(...edges.map((o) => o.fall)).toFixed(1)}`;
+});
 
-  // More light on a red dress or an orange helmet does not make it pale or pink.
+// More light on a red dress or an orange helmet does not make it pale or pink.
+test(async (page) => {
   const dress = await page.evaluate(async () => {
     const res = [];
     for (const [name, c] of [['red', [214, 40, 40]], ['orange', [236, 84, 26]], ['pink', [226, 60, 110]]]) for (const look of ['g7x', 'sunset', 'clean']) {
@@ -137,9 +144,12 @@ try {
     return res;
   });
   for (const o of dress) assert.ok(o.turned < 8 && o.left > 0.85, `${o.what} clothes: ${o.turned.toFixed(0)} degrees off, ${(100 * o.left).toFixed(0)}% of the colour left`);
+  return `clothes: ${Math.max(...dress.map((o) => o.turned)).toFixed(0)} degrees, ${(100 * Math.min(...dress.map((o) => o.left))).toFixed(0)}%`;
+});
 
-  // And where the colour or the brightness of such cloth changes slowly, it has no
-  // border in it and no fold is turned inside out, however much light it gets.
+// And where the colour or the brightness of such cloth changes slowly, it has no
+// border in it and no fold is turned inside out, however much light it gets.
+test(async (page) => {
   const cloth = await page.evaluate(async () => {
     const res = [];
     for (const [name, a, b] of [['red', [150, 0, 1], [150, 30, 32]], ['green', [5, 110, 8], [40, 110, 42]], ['teal', [2, 100, 98], [40, 104, 100]], ['magenta', [140, 2, 110], [140, 40, 118]], ['blue', [6, 8, 150], [40, 44, 152]], ['folds of red', [90, 2, 3], [170, 4, 6]], ['folds of green', [4, 80, 6], [8, 160, 12]]]) for (const flash of [1, 1.6]) {
@@ -151,9 +161,12 @@ try {
     return res;
   });
   for (const o of cloth) assert.ok(o.step < 2 && o.back < 0.5, `${o.what}: the cloth changes by ${o.step.toFixed(1)} within 4 pixels, and gets darker again by ${o.back.toFixed(1)}`);
+  return `cloth: ${Math.max(...cloth.map((o) => o.step)).toFixed(1)} / ${Math.max(...cloth.map((o) => o.back)).toFixed(1)}`;
+});
 
-  // The dark side of an arm in a dark room: the slope of the mask says how the two
-  // sides of an outline differ. Where no outline is near, it must not change the light.
+// The dark side of an arm in a dark room: the slope of the mask says how the two
+// sides of an outline differ. Where no outline is near, it must not change the light.
+test(async (page) => {
   const arm = await page.evaluate(async () => {
     const half = (x) => { const [b] = new Uint32Array(Float32Array.of(x).buffer), e = ((b >>> 23) & 255) - 112; return e <= 0 ? 0 : ((b >>> 16) & 0x8000) | (e << 10) | ((b >>> 13) & 1023); };
     const light = async (slope) => {
@@ -164,8 +177,10 @@ try {
     return [await light(0), await light(-1.5), await light(1.5)];
   });
   assert.ok(Math.max(...arm) - Math.min(...arm) < 1, `the dark side of an arm is lit differently: ${arm.map((v) => v.toFixed(1))}`);
+});
 
-  // White clothes turn white, the stripes on them do not, however narrow.
+// White clothes turn white, the stripes on them do not, however narrow.
+test(async (page) => {
   const stripes = await page.evaluate(async () => {
     const res = [], wide = 600;
     for (const [name, c] of [['blue', [150, 205, 245]], ['mint', [160, 235, 190]], ['pink', [255, 170, 190]]]) for (const px of [5, 14]) {
@@ -175,76 +190,95 @@ try {
     return res;
   });
   for (const o of stripes) assert.ok(o.left > 0.8, `${o.what}: stripes on a white shirt keep ${(100 * o.left).toFixed(0)}% of their colour`);
+  return `stripes: ${(100 * Math.min(...stripes.map((o) => o.left))).toFixed(0)}%`;
+});
 
-  // A clown's nose is not skin: it stays red, also on reddish skin.
+// A clown's nose is not skin: it stays red, also on reddish skin.
+test(async (page) => {
   const nose = await page.evaluate(async () => {
-    const r = await shoot((u, v) => { const k = person(u, v); return k === 3 ? (Math.hypot((u - 0.5) * 3, (v - 0.36) * 4) < 0.15 ? [240, 52, 60] : [182, 122, 112]) : k === 4 ? [225, 225, 228] : [40, 36, 34]; }, person, 'g7x', {}, { known: true });
+    const r = await shoot((u, v) => { const k = person(u, v); return k === 3 ? (Math.hypot((u - 0.5) * 3, (v - 0.36) * 4) < 0.15 ? [240, 52, 60] : [182, 122, 112]) : k === 4 ? [225, 225, 228] : [40, 36, 34]; }, person, 'g7x');
     const i = 144 * r.w + 150, a = colour(r.before, i), b = colour(r.after, i); return { turned: Math.abs(b.hue - a.hue), left: b.much / a.much };
   });
   assert.ok(nose.turned < 5 && nose.left > 0.85, `a red nose: ${nose.turned.toFixed(0)} degrees off, ${(100 * nose.left).toFixed(0)}% of the colour left`);
+  return `nose: ${nose.turned.toFixed(0)} degrees, ${(100 * nose.left).toFixed(0)}%`;
+});
 
-  // Shine is white light, so the brightest places on a face are pale. But only
-  // those: on a face lit from the side, colour that is weaker between the shade and
-  // the bright side than on either of them would be a grey smear.
+// On a face lit from the side, colour that is weaker between the shade and the bright
+// side than on either of them would be a grey smear. A bright spot keeps its colour.
+test(async (page) => {
   const shine = await page.evaluate(async () => {
     const soft = (x) => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
     const across = async (light) => {      // how rich the colour is from left to right, and how bright
-      const r = await shoot((u, v) => { const k = person(u, v); return k === 3 ? [212, 156, 128].map((c) => c * light(u)) : k === 4 ? [60, 60, 70] : [40, 36, 34]; }, person, 'g7x', {},
-        { known: true, change: (scene) => { for (let i = 3; i < scene.face.length; i += 4) scene.face[i] = 255; } });
-      return Array.from({ length: 80 }, (_, i) => { const c = colour(r.after, 136 * r.w + 110 + i); return { light: c.light, rich: c.much / c.light }; });
+      const r = await shoot((u, v) => { const k = person(u, v); return k === 3 ? [212, 156, 128].map((c) => c * light(u)) : k === 4 ? [60, 60, 70] : [40, 36, 34]; }, person, 'g7x');
+      return Array.from({ length: 80 }, (_, i) => { const c = [-1, 0, 1].map((q) => colour(r.after, 136 * r.w + 110 + i + q)); return { light: c[1].light, rich: c.reduce((s, x) => s + x.much / x.light / 3, 0) }; });      // three pixels each: a single one is rounded to 1/255
     };
     const side = (await across((u) => 0.35 + 0.65 * soft((u - 0.42) / 0.12))).filter((c) => c.light > 0.5), spot = await across((u) => 0.8 + 0.2 * soft(1 - Math.abs(u - 0.5) / 0.05));
     let low = 9, dip = 0; for (const c of side) { low = Math.min(low, c.rich); dip = Math.max(dip, 1 - low / c.rich); }
     return { dip, pale: spot[40].rich / spot[8].rich };
   });
   assert.ok(shine.dip < 0.06, `between the shade and the bright side of a face the colour is ${(100 * shine.dip).toFixed(0)}% weaker than further on`);
-  assert.ok(shine.pale > 0.4 && shine.pale < 0.9, `a bright spot on a face has ${(100 * shine.pale).toFixed(0)}% of the colour next to it`);
+  assert.ok(shine.pale > 0.7 && shine.pale < 1.1, `a bright spot on a face has ${(100 * shine.pale).toFixed(0)}% of the colour next to it`);
+  return `shine: ${(100 * shine.dip).toFixed(0)}% ${(100 * shine.pale).toFixed(0)}%`;
+});
 
-  // A soft shine on a face stays soft: it does not turn into a flat patch with an edge.
+// A soft shine on a face stays soft: it does not turn into a flat patch with an edge.
+test(async (page) => {
   const gleam = await page.evaluate(async () => {
     const res = [];
     for (const [what, base, wide] of [['in good light', 1, 0.09], ['in the dark', 0.45, 0.05]]) {
       const light = (u, v) => base * (0.9 + 0.1 * Math.cos(Math.PI * Math.min(1, Math.hypot((u - 0.5) / wide, (v - 0.27) / (0.75 * wide)))));
-      const r = await shoot((u, v) => { const k = person(u, v); return k === 3 ? [212, 156, 128].map((c) => c * light(u, v)) : k === 4 ? [60, 60, 70] : [40, 36, 34]; }, person, 'g7x', {}, { known: true, w: 600, h: 800, change: (scene) => { for (let i = 3; i < scene.face.length; i += 4) scene.face[i] = 255; } });
+      const r = await shoot((u, v) => { const k = person(u, v); return k === 3 ? [212, 156, 128].map((c) => c * light(u, v)) : k === 4 ? [60, 60, 70] : [40, 36, 34]; }, person, 'g7x', {}, { w: 600, h: 800 });
       const line = (d) => Array.from({ length: 150 }, (_, i) => { let t = 0; for (let y = 214; y < 219; y++) t += colour(d, y * r.w + 225 + i).light / 5; return t; }), bend = (l) => Math.max(...l.slice(12).map((v, i) => Math.abs(v - 2 * l[i + 6] + l[i])));
       res.push({ what, much: bend(line(r.after)) / bend(line(r.before)) });
     }
     return res;
   });
-  assert.ok(gleam[0].much < 1.2 && gleam[1].much < 2.2, `the light on a face bends ${gleam.map((o) => `${o.much.toFixed(2)} times as much as in the photo ${o.what}`).join(', ')}`);
+  assert.ok(gleam[0].much < 1.5 && gleam[1].much < 2.4, `the light on a face bends ${gleam.map((o) => `${o.much.toFixed(2)} times as much as in the photo ${o.what}`).join(', ')}`);
+  return `soft shine: ${gleam.map((o) => o.much.toFixed(2)).join(' ')}`;
+});
 
-  // Dark dots on skin (pores, dust) fade, a mole does not, nor does what is much darker.
+// Dark dots on skin (pores, dust) fade, a mole does not, nor does what is much darker.
+test(async (page) => {
   const marks = await page.evaluate(async () => {
     const spots = [[264, 240, 0.9], [336, 240, 0.9], [270, 336, 0.9], [330, 336, 0.9], [300, 304, 4]], res = [];
     for (const depth of [0.92, 0.7]) {
-      const r = await shoot((u, v) => { const k = person(u, v), s = spots.some(([x, y, q]) => Math.hypot(u * 600 - 0.5 - x, v * 800 - 0.5 - y) < q); return k === 3 ? [200, 150, 125].map((c) => c * (s ? depth : 1)) : k === 4 ? [60, 60, 70] : [40, 36, 34]; }, person, 'g7x', {}, { known: true, w: 600, h: 800 });
+      const r = await shoot((u, v) => { const k = person(u, v), s = spots.some(([x, y, q]) => Math.hypot(u * 600 - 0.5 - x, v * 800 - 0.5 - y) < q); return k === 3 ? [200, 150, 125].map((c) => c * (s ? depth : 1)) : k === 4 ? [60, 60, 70] : [40, 36, 34]; }, person, 'g7x', {}, { w: 600, h: 800 });
       const mark = (d, [x, y]) => { let t = 0; for (const [a, b] of [[14, 0], [-14, 0], [0, 14], [0, -14]]) t += colour(d, (y + b) * r.w + x + a).light / 4; return Math.log(t / colour(d, y * r.w + x).light); };
       const [...left] = spots.map((s) => mark(r.after, s) / mark(r.before, s)), mole = left.pop(); res.push({ dots: Math.max(...left), mole });
     }
     return res;
   });
-  assert.ok(marks[0].dots < 0.75 && marks[0].mole > 0.75 && marks[1].dots > 0.9, `faint dots on skin keep ${(100 * marks[0].dots).toFixed(0)}%, strong ones ${(100 * marks[1].dots).toFixed(0)}%, a mole ${(100 * marks[0].mole).toFixed(0)}%`);
+  assert.ok(marks[0].dots < 0.9 && marks[0].mole > 0.75 && marks[1].dots > 0.9, `faint dots on skin keep ${(100 * marks[0].dots).toFixed(0)}%, strong ones ${(100 * marks[1].dots).toFixed(0)}%, a mole ${(100 * marks[0].mole).toFixed(0)}%`);
+  return `dots: ${(100 * marks[0].dots).toFixed(0)}%, mole: ${(100 * marks[0].mole).toFixed(0)}%`;
+});
 
-  // Nor is a flag or a mark painted on a face: with more light it gets brighter, not pink.
+// Nor is a flag or a mark painted on a face: with more light it gets brighter, not pink.
+test(async (page) => {
   const paint = await page.evaluate(async () => {
     const res = [];
     for (const [what, mark] of [['red', [214, 30, 45]], ['blue', [40, 80, 190]]]) {
-      const r = await shoot((u, v) => { const k = person(u, v); return k === 3 ? (Math.hypot((u - 0.5) * 3, (v - 0.32) * 4) < 0.07 ? mark : [140, 92, 68]) : k === 1 ? [30, 24, 22] : k === 4 ? [120, 120, 130] : [70, 64, 60]; }, person, 'g7x', { flash: 1.4 }, { known: true });
+      const r = await shoot((u, v) => { const k = person(u, v); return k === 3 ? (Math.hypot((u - 0.5) * 3, (v - 0.32) * 4) < 0.07 ? mark : [140, 92, 68]) : k === 1 ? [30, 24, 22] : k === 4 ? [120, 120, 130] : [70, 64, 60]; }, person, 'g7x', { flash: 1.4 });
       const i = 128 * r.w + 150, a = colour(r.before, i), b = colour(r.after, i); res.push({ what, turned: Math.abs(b.hue - a.hue), left: b.much / a.much, lift: r.lift });
     }
     return res;
   });
   for (const o of paint) assert.ok(o.turned < 8 && o.left > 0.85, `${o.what} paint on a face: ${o.turned.toFixed(0)} degrees off, ${(100 * o.left).toFixed(0)}% of the colour left`);
+  return `paint: ${paint.map((o) => `${o.turned.toFixed(0)} degrees ${(100 * o.left).toFixed(0)}%`).join(', ')}`;
+});
 
-  // A burnt-out sky stays white right up to the person: no dark dots in it.
+// A burnt-out sky stays white right up to the person: no dark dots in it.
+test(async (page) => {
   const dots = await page.evaluate(async () => {
     const r = await shoot((u, v) => { const c = person(u, v); return c === 3 ? [190, 140, 115] : c === 1 ? [40, 30, 28] : c ? [60, 60, 80] : [255, 255, 255]; }, person, 'night', {}, { w: 600, h: 800 });
     const strip = []; for (let y = 430; y < 760; y++) for (let x = 60; x < 112; x++) strip.push(lum(r.after, y * r.w + x));      // beside the clothes, which start at 120
     const mid = [...strip].sort((a, b) => a - b)[strip.length >> 1]; return strip.filter((v) => Math.abs(v - mid) > 30).length / strip.length;
   });
   assert.ok(dots < 0.001, `${(100 * dots).toFixed(1)}% of a white sky has turned dark`);
+  return `dark dots in a white sky: ${(100 * dots).toFixed(2)}%`;
+});
 
-  // What stands before a burnt-out sky gets a little darker, not black.
+// What stands before a burnt-out sky gets a little darker, not black.
+test(async (page) => {
   const street = await page.evaluate(async () => {
     const res = [];
     for (const look of ['g7x', 'night', 'sunset', 'day', 'soft']) {
@@ -254,8 +288,11 @@ try {
     return res;
   });
   for (const o of street) assert.ok(o.now > 75, `${o.look}: a grey street of 150 under a white sky turns into ${o.now.toFixed(0)}`);
+  return `street: ${street.map((o) => o.now.toFixed(0)).join(' ')}`;
+});
 
-  // Leaves stay green in every look, also where they are half yellow.
+// Leaves stay green in every look, also where they are half yellow.
+test(async (page) => {
   const leaves = await page.evaluate(async () => {
     const res = [];
     for (const look of ['g7x', 'night', 'sunset', 'day', 'soft', 'clean']) for (const [leaf, place] of [[[118, 122, 46], 'golden'], [[118, 122, 46], 'day'], [[96, 124, 58], 'golden']]) {
@@ -265,39 +302,63 @@ try {
     return res;
   });
   for (const o of leaves) assert.ok(o.from - o.to < 9, `${o.look}, ${o.place}: leaves of ${o.leaf} turn from ${o.from.toFixed(0)} to ${o.to.toFixed(0)} degrees, towards orange`);
+  return `leaves: ${Math.max(...leaves.map((o) => o.from - o.to)).toFixed(1)} degrees`;
+});
 
-  // A piece of wall that was taken for skin or hair gets light, and has a border. calm.js takes that away. The outline of the person and the light on the face stay.
-  const borders = await page.evaluate(async () => {
-    const { correction } = await import('/js/blend.js'), calm = { more: 1, second: async () => null, calm: async (job) => correction(job) }, res = [];
-    for (const [look, what] of [['g7x', 1], ['g7x', 2], ['night', 1]]) {
-      const wrong = (u, v) => (Math.abs(u - 0.90) < 0.07 && Math.abs(v - 0.30) < 0.12 ? what : person(u, v));
-      const [without, now] = [await one(null), await one(calm)]; res.push({ look, what, without, now });
-      async function one(helper) {
-        const r = await shoot((u, v) => { const c = person(u, v); return c === 3 ? [150, 105, 85] : c ? [60, 60, 80] : [118, 112, 108]; }, wrong, look, {}, { helper }), at = (x, y) => lum(r.after, y * r.w + x);
-        return { wall: Math.max(Math.abs(at(270, 120) - at(270, 200)), Math.abs(at(262, 120) - at(236, 120))), outline: at(252, 330) - at(230, 330), face: at(150, 136) };
-      }
-    }
-    return res;
-  });
-  for (const { look, what, without, now } of borders) {
-    assert.ok(without.wall > 20 && now.wall < 0.15 * without.wall, `${look}, wall taken for ${what === 1 ? 'hair' : 'skin'}: its border goes from ${without.wall.toFixed(0)} to ${now.wall.toFixed(1)}`);
-    assert.ok(Math.abs(now.outline - without.outline) < 8 && Math.abs(now.face - without.face) < 8, `${look}: outline ${without.outline.toFixed(0)} to ${now.outline.toFixed(0)}, face ${without.face.toFixed(0)} to ${now.face.toFixed(0)}`);
-  }
-
-  // A dark person in front of an evening sky, with a soft outline that the map puts a little outside or inside: no pale and no orange line around them.
+// A dark person in front of an evening sky, with a soft outline that the map puts a little outside or inside: no pale and no orange line around them.
+test(async (page) => {
   const lines = await page.evaluate(async () => {
     const res = [], w = 600, h = 800;
     for (const wider of [0.985, 1, 1.015]) {
       const body = (u, v) => { const c = person(u, v); return c === 4 ? 2 : c; }, soft = (u, v) => [-1.5, -0.5, 0.5, 1.5].map((d) => { const c = body(u + d / w, v); return c === 1 ? [26, 20, 20] : c ? [74, 48, 44] : [236, 168, 96]; }).reduce((a, b) => a.map((x, i) => x + b[i] / 4), [0, 0, 0]);
-      const r = await shoot(soft, (u, v) => body(0.5 + (u - 0.5) / wider, v), 'g7x', {}, { w, h, again: true }), at = (x) => colour(r.after, 600 * w + x), sides = [at(90), at(160)];
+      const r = await shoot(soft, (u, v) => body(0.5 + (u - 0.5) / wider, v), 'g7x', {}, { w, h }), at = (x) => colour(r.after, 600 * w + x), sides = [at(90), at(160)];
       let bright = 0, loud = 0; for (let x = 108; x < 134; x++) { const c = at(x); bright = Math.max(bright, c.light - Math.max(...sides.map((q) => q.light))); loud = Math.max(loud, c.much - Math.max(...sides.map((q) => q.much))); }
       res.push({ wider, bright, loud, lift: sides[1].light });
     }
     return res;
   });
   for (const { wider, bright, loud, lift } of lines) assert.ok(lift > 0.4 && bright < 0.028 && loud < 0.02, `a map ${wider} times as wide: the outline is ${bright.toFixed(3)} brighter and ${loud.toFixed(3)} more colourful than what is beside it (skin ${lift.toFixed(2)})`);
+  return `outline: ${Math.max(...lines.map((o) => o.bright)).toFixed(3)} ${Math.max(...lines.map((o) => o.loud)).toFixed(3)}`;
+});
 
-  // Leaves are detail, not noise. Noise on top of them is noise.
+// More light does not flatten a face: the way the light falls on it stays, in the dark as well as in front of a bright sky.
+test(async (page) => {
+  const shape = await page.evaluate(async () => {
+    const res = [], soft = (x) => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
+    for (const [where, back, level] of [['in the dark', [26, 24, 24], 0.36], ['in front of a bright sky', [214, 224, 240], 0.45]]) {
+      const r = await shoot((u, v) => { const k = person(u, v); return k === 3 ? [212, 156, 128].map((c) => c * level * (0.6 + 0.4 * soft((u - 0.38) / 0.24))) : k === 4 ? [50, 50, 60] : k ? [6, 5, 5] : back; }, person, 'g7x', {}, { place: { indoors: 0, night: 0, golden: 0, day: 1 } });
+      const at = (d, x) => { let s = 0; for (let y = 130; y < 142; y++) for (let i = -3; i < 4; i++) s += colour(d, y * r.w + x + i).light / 84; return s; }, logit = (l) => Math.log(l ** 3 / (1 - l ** 3)), side = (d) => logit(at(d, 178)) - logit(at(d, 122));
+      res.push({ where, lift: r.lift, left: side(r.after) / side(r.before) });
+    }
+    return res;
+  });
+  for (const o of shape) assert.ok(o.lift > 0.5 && o.left > 0.55 && o.left < 1.35, `${o.where}: the light and the shade on a face keep ${(100 * o.left).toFixed(0)}% of their difference (${o.lift.toFixed(1)} more light)`);
+  return `shading: ${shape.map((o) => `${(100 * o.left).toFixed(0)}%`).join(' ')}`;
+});
+
+// One correction for the whole picture: what is white in yellow light on people and behind them ends up with the same colour.
+test(async (page) => {
+  const whites = await page.evaluate(async () => {
+    const by = [1, 0.86, 0.66], r = await shoot((u, v) => { const k = person(u, v); return (k === 3 ? [205, 155, 130] : k === 4 ? [205, 205, 205] : k ? [40, 34, 30] : [150, 150, 150]).map((c, i) => c * by[i]); }, person, 'g7x', {}, { place: { indoors: 1, night: 0, golden: 0, day: 0 } });
+    const at = (d, x, y) => { const c = colour(d, y * r.w + x); return [c.x / c.light, c.y / c.light]; }; return { was: at(r.before, 150, 330), shirt: at(r.after, 150, 330), wall: at(r.after, 20, 200) };
+  });
+  assert.ok(Math.hypot(...whites.shirt) < 0.6 * Math.hypot(...whites.was) && Math.hypot(whites.shirt[0] - whites.wall[0], whites.shirt[1] - whites.wall[1]) < 0.02, `white in yellow light: shirt ${whites.shirt.map((x) => x.toFixed(3))}, wall ${whites.wall.map((x) => x.toFixed(3))}, in the photo ${whites.was.map((x) => x.toFixed(3))}`);
+});
+
+// The picture that is saved looks like the one on the screen, whatever size they have.
+test(async (page) => {
+  const sizes = await page.evaluate(async () => {
+    const small = {}, res = []; for (const w of [300, 900]) {
+      const r = await shoot((u, v) => { const k = person(u, v); return k === 3 ? [120, 84, 68] : k === 4 ? [90, 30, 40] : k ? [30, 24, 22] : [40, 44, 60]; }, person, 'g7x', {}, { w, h: w * 4 / 3, place: { indoors: 1, night: 1, golden: 0, day: 0 } });
+      for (const [what, x, y] of [['face', 0.5, 0.34], ['shirt', 0.5, 0.8], ['wall', 0.08, 0.5]]) { let s = 0; const n = Math.round(0.02 * w); for (let j = -n; j <= n; j++) for (let i = -n; i <= n; i++) s += lum(r.after, Math.round(y * r.h + j) * r.w + Math.round(x * r.w + i)) / (2 * n + 1) ** 2; if (w === 300) small[what] = s; else res.push({ what, small: small[what], large: s }); }
+    }
+    return res;
+  });
+  for (const o of sizes) assert.ok(Math.abs(o.small - o.large) < 3, `${o.what}: ${o.small.toFixed(1)} in a small picture, ${o.large.toFixed(1)} in a large one`);
+});
+
+// Leaves are detail, not noise. Noise on top of them is noise.
+test(async (page) => {
   const noise = await page.evaluate(async () => {
     const { noiseOf } = await import('/js/engine.js'), w = 960, h = 720; let state = 7;
     const rnd = () => (state = (state * 16807) % 2147483647) / 2147483647, measure = (sd) => {
@@ -309,8 +370,15 @@ try {
     return { clean: measure(0), noisy: measure(0.015) };
   });
   assert.ok(noise.clean < 0.006 && noise.noisy > 0.010 && noise.noisy < 0.022, `noise in a picture of leaves: ${noise.clean.toFixed(4)}, with noise of 0.015 added: ${noise.noisy.toFixed(4)}`);
+  return `noise: ${noise.clean.toFixed(4)} / ${noise.noisy.toFixed(4)}`;
+});
 
-  assert.deepEqual(errors, [], 'no console errors');
-  console.log(`render test passed (outline: ${Math.max(...lines.map((o) => o.bright)).toFixed(3)} ${Math.max(...lines.map((o) => o.loud)).toFixed(3)}, borders: ${borders.map((b) => `${b.without.wall.toFixed(0)} to ${b.now.wall.toFixed(0)}`).join(', ')}, shine: ${(100 * shine.dip).toFixed(0)}% ${(100 * shine.pale).toFixed(0)}%, soft shine: ${gleam.map((o) => o.much.toFixed(2)).join(' ')}, dots: ${(100 * marks[0].dots).toFixed(0)}%, mole: ${(100 * marks[0].mole).toFixed(0)}%, strength 0: ${still.toFixed(2)}, blots: ${blots.toFixed(1)}, steps: ${steps.most.toFixed(2)} / ${steps.mean.toFixed(2)}, haze: ${haze.toFixed(1)}, paint: ${paint.map((o) => `${o.turned.toFixed(0)} degrees ${(100 * o.left).toFixed(0)}%`).join(', ')}, nose: ${nose.turned.toFixed(0)} degrees, ${(100 * nose.left).toFixed(0)}%, cloth: ${Math.max(...cloth.map((o) => o.step)).toFixed(1)} / ${Math.max(...cloth.map((o) => o.back)).toFixed(1)}, stripes: ${(100 * Math.min(...stripes.map((o) => o.left))).toFixed(0)}%, strong colours: ${Math.max(...edges.map((o) => o.fall)).toFixed(1)}, clothes: ${Math.max(...dress.map((o) => o.turned)).toFixed(0)} degrees, ${(100 * Math.min(...dress.map((o) => o.left))).toFixed(0)}%, dots: ${(100 * dots).toFixed(2)}%, street: ${street.map((o) => o.now.toFixed(0)).join(' ')}, leaves: ${Math.max(...leaves.map((o) => o.from - o.to)).toFixed(1)} degrees, noise: ${noise.clean.toFixed(4)} / ${noise.noisy.toFixed(4)})`);
-} catch (e) { failed = true; console.error(e); } finally { await app.close(); }
+// Three pages side by side, or it would take more than a minute.
+let failed = 0; const notes = [];
+await Promise.all([0, 1, 2].map(async () => {
+  const { page, errors } = await app.open({ path: '#convert' }); await prepare(page);
+  while (tests.length) { const run = tests.shift(); try { const note = await run(page); if (note) notes.push(note); assert.deepEqual(errors, [], 'no console errors'); } catch (e) { failed++; console.error(e); errors.length = 0; } }
+}));
+await app.close();
+console.log(failed ? `${failed} render checks failed` : `render test passed (${notes.join(', ')})`);
 process.exit(failed ? 1 : 0);

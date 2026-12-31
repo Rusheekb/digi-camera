@@ -1,6 +1,6 @@
 // Finds people in a photo: hair, skin, face, clothes. Runs a small neural
 // network (model/, see README for its origin) on this device. Also loads the
-// networks that faces.js and shape.js need.
+// networks that faces.js needs.
 import { createNet } from './nn.js';
 
 const HERE = new URL('../model/', import.meta.url);
@@ -8,7 +8,6 @@ const CACHE = 'digi-model-2';   // kept across app updates, also when offline
 // The networks and their sizes in bytes. A file of another size is damaged or
 // belongs to another version of the app: it is not used and not kept.
 export const FILES = { people: ['people.bin', 4280624], find: ['find.bin', 222100], face: ['face.bin', 1411720] };
-export const MORE = { shape: ['shape.bin', 4990176] };      // for the second look at a photo: comes after the others
 const EMPTY = 0.004;            // share of the frame below which there is nobody
 const STALL = 15000;            // ms without any data for any of the files after which the download is given up
 
@@ -49,6 +48,14 @@ async function fetchBytes(name, size, onProgress) {
 
 const got = {}, under = {};      // by file: bytes so far, and the download that is under way
 
+// Files that earlier versions of the app needed.
+async function tidy(files) {
+  try {
+    const cache = await caches.open(CACHE), ours = Object.values(files).map(([file]) => new URL(file, HERE).href);
+    for (const { url } of await cache.keys()) if (!ours.includes(url)) await cache.delete(url);
+  } catch { /* no cache in private windows */ }
+}
+
 // When one file fails, the next try takes over the downloads of the others.
 export async function loadNets(onProgress, files = FILES) {
   const all = Object.values(files).reduce((sum, [, size]) => sum + size, 0);
@@ -60,6 +67,7 @@ export async function loadNets(onProgress, files = FILES) {
   wasm.catch(() => {});      // when all of them fail, one report is enough
   const nets = await Promise.all(Object.entries(files).map(async ([name, [file, size]]) => { const bytes = await get(file, size); return [name, await createNet(await wasm, bytes)]; }));
   clearTimeout(timer);      // but not after a failure: the others may still be on their way
+  tidy(files);
   return Object.fromEntries(nets);
 }
 

@@ -1,7 +1,7 @@
 {
   "name": "digi — G7X-style camera",
   "short_name": "digi",
-  "description": "Shoot and convert photos in the flash-lit compact-camera style of the Canon G7 X.",
+  "description": "Gives photos the edited look of Canon G7 X shots: the light each photo needs, and clean colours.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

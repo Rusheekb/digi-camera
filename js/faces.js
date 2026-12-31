@@ -1,5 +1,5 @@
 // Finds faces and 478 points on each of them, with two small neural networks
-// (model/, see README there), and works out which way every bit of a face looks.
+// (model/, see README there), and works out which pixels belong to what in it.
 // No DOM, no WebGL: runs in the worker and in Node.
 import { ramp, LINEAR as LIN } from './maths.js';
 
@@ -162,14 +162,6 @@ export function signsOf(rgba, q) {
     ...(lips ? [at(lip.map((i) => L[i]), 0.5) - base, lips[0] - mid[0], lips[1] - mid[1]].map((x) => [x, free]) : [[0, 0], [0, 0], [0, 0]]), [smile, free * ramp(-0.1, 0.1, smile) * ramp(40, 160, teeth.length)]];
 }
 
-// How bright skin is under a flash next to the lens, by the direction it looks
-// in, as ln(brightness) against the middle tone of the face. Measured on 173
-// faces in finished flash photos (docs/RESEARCH.md): brightest where it faces
-// the camera, falling off faster to the sides than up and down.
-const flash = (x, y, z) => -0.27 - 0.13 * y - 0.08 * z - 0.20 * (x * x - y * y) + 0.30 * (3 * z * z - 1);
-const TERMS = 9;
-const terms = (x, y, z, t) => { t[0] = 1; t[1] = x; t[2] = y; t[3] = z; t[4] = x * y; t[5] = x * z; t[6] = y * z; t[7] = x * x - y * y; t[8] = 3 * z * z - 1; return t; };
-
 // Share of each pixel that is inside a polygon. pts: [x, y, x, y, …] in pixels
 function polygon(pts, w, h, add) {
   const N = 3; let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
@@ -185,92 +177,32 @@ function polygon(pts, w, h, add) {
   }
 }
 
-// One face in a picture of w x h pixels: which pixels it covers, which way each
-// of them looks (x right, y down, z toward the camera), and where the features are.
+// One face in a picture of w x h pixels: which pixels it covers, and where the lips, the
+// mouth and all the features (eyes, brows, lips) are.
 export function shapeOf({ P }, w, h) {
-  const n = 468, X = new Float32Array(n), Y = new Float32Array(n), Z = new Float32Array(n), N = new Float32Array(n * 3);
+  const n = 468, X = new Float32Array(n), Y = new Float32Array(n);
   let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
-  for (let i = 0; i < n; i++) { X[i] = P[i * 3] * w; Y[i] = P[i * 3 + 1] * h; Z[i] = P[i * 3 + 2] * w; x0 = Math.min(x0, X[i]); x1 = Math.max(x1, X[i]); y0 = Math.min(y0, Y[i]); y1 = Math.max(y1, Y[i]); }
-  for (let t = 0; t < MESH.length; t += 3) {
-    const a = MESH[t], b = MESH[t + 1], c = MESH[t + 2], ux = X[b] - X[a], uy = Y[b] - Y[a], uz = Z[b] - Z[a], vx = X[c] - X[a], vy = Y[c] - Y[a], vz = Z[c] - Z[a];
-    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-    for (const i of [a, b, c]) { N[i * 3] += nx; N[i * 3 + 1] += ny; N[i * 3 + 2] += nz; }
-  }
-  const side = N[4 * 3 + 2] < 0 ? -1 : 1;      // the tip of the nose looks at the camera
+  for (let i = 0; i < n; i++) { X[i] = P[i * 3] * w; Y[i] = P[i * 3 + 1] * h; x0 = Math.min(x0, X[i]); x1 = Math.max(x1, X[i]); y0 = Math.min(y0, Y[i]); y1 = Math.max(y1, Y[i]); }
   const size = Math.sqrt((x1 - x0) * (y1 - y0)), pad = Math.ceil(0.14 * size) + 2;
   const bx = Math.max(0, Math.floor(x0) - pad), by = Math.max(0, Math.floor(y0) - pad), bw = Math.min(w, Math.ceil(x1) + pad) - bx, bh = Math.min(h, Math.ceil(y1) + pad) - by;
   if (bw < 4 || bh < 4) return null;
-  const inside = new Float32Array(bw * bh), D = new Float32Array(bw * bh * 3), near = new Float32Array(bw * bh).fill(1e9), lips = new Float32Array(bw * bh), tone = new Float32Array(bw * bh), mouth = new Float32Array(bw * bh), features = new Float32Array(bw * bh), eyes = new Float32Array(bw * bh), brows = new Float32Array(bw * bh), traits = new Float32Array(bw * bh);
+  const [inside, lips, mouth, features] = [0, 1, 2, 3].map(() => new Float32Array(bw * bh));
   for (let t = 0; t < MESH.length; t += 3) {
     const a = MESH[t], b = MESH[t + 1], c = MESH[t + 2], ax = X[a] - bx, ay = Y[a] - by, det = (X[b] - X[a]) * (Y[c] - Y[a]) - (X[c] - X[a]) * (Y[b] - Y[a]); if (Math.abs(det) < 1e-6) continue;
     const u0 = Math.max(0, Math.floor(Math.min(X[a], X[b], X[c]) - bx)), u1 = Math.min(bw - 1, Math.ceil(Math.max(X[a], X[b], X[c]) - bx)), v0 = Math.max(0, Math.floor(Math.min(Y[a], Y[b], Y[c]) - by)), v1 = Math.min(bh - 1, Math.ceil(Math.max(Y[a], Y[b], Y[c]) - by));
     for (let y = v0; y <= v1; y++) for (let x = u0; x <= u1; x++) {
-      const px = x + 0.5 - ax, py = y + 0.5 - ay, q = (px * (Y[c] - Y[a]) - (X[c] - X[a]) * py) / det, r = ((X[b] - X[a]) * py - px * (Y[b] - Y[a])) / det, p = 1 - q - r;
-      if (p < -0.001 || q < -0.001 || r < -0.001) continue;
-      const i = y * bw + x, z = p * Z[a] + q * Z[b] + r * Z[c]; if (z >= near[i]) continue;
-      near[i] = z; inside[i] = 1; tone[i] = (p * SCULPT[a] + q * SCULPT[b] + r * SCULPT[c]) / 200;
-      let nx = 0, ny = 0, nz = 0; for (const [k, f] of [[a, p], [b, q], [c, r]]) { const l = f * side / (Math.hypot(N[k * 3], N[k * 3 + 1], N[k * 3 + 2]) + 1e-9); nx += N[k * 3] * l; ny += N[k * 3 + 1] * l; nz += N[k * 3 + 2] * l; }
-      const l = 1 / (Math.hypot(nx, ny, nz) + 1e-9); D[i * 3] = nx * l; D[i * 3 + 1] = ny * l; D[i * 3 + 2] = nz * l;
+      const px = x + 0.5 - ax, py = y + 0.5 - ay, q = (px * (Y[c] - Y[a]) - (X[c] - X[a]) * py) / det, r = ((X[b] - X[a]) * py - px * (Y[b] - Y[a])) / det;
+      if (1 - q - r >= -0.001 && q >= -0.001 && r >= -0.001) inside[y * bw + x] = 1;
     }
   }
   const ring = (at, grow = 1) => { let cx = 0, cy = 0; for (const i of at) { cx += X[i] / at.length; cy += Y[i] / at.length; } return at.flatMap((i) => [cx + (X[i] - cx) * grow - bx, cy + (Y[i] - cy) * grow - by]); };
   polygon(ring(LIPS, 1.02), bw, bh, (i, k) => { lips[i] = k; }); polygon(ring(MOUTH), bw, bh, (i, k) => { lips[i] = Math.max(0, lips[i] - k); });
   polygon(ring(MOUTH, 1.12), bw, bh, (i, k) => { mouth[i] = k; });
-  const mark = (i, k) => { features[i] = Math.max(features[i], k); };
-  polygon(ring(LIPS, 1.2), bw, bh, mark); for (const e of EYES) polygon(ring(e, 1.9), bw, bh, mark); for (const e of BROWS) { polygon(ring(e, 1.3), bw, bh, mark); polygon(ring(e, 1.2), bw, bh, (i, k) => { brows[i] = Math.max(brows[i], k); }); }
-  for (const e of EYES) polygon(ring(e, 1.35), bw, bh, (i, k) => { eyes[i] = Math.max(eyes[i], k); });
-  for (const at of [ring(EYES[0], 1.6), ring(EYES[1], 1.6), ring(LIPS, 1.08)]) polygon(at, bw, bh, (i, k) => { traits[i] = Math.max(traits[i], k); });
-  let front = 0, all = 0; for (let i = 0; i < bw * bh; i++) if (inside[i]) { front += D[i * 3 + 2]; all++; }
-  return { x: bx, y: by, w: bw, h: bh, size, inside, D, lips, mouth, features, eyes, brows, traits, tone, front: front / Math.max(all, 1) };      // front: 0.8 = looks at the camera, below 0.5: seen from the side
-}
-
-/**
- * What has to change on this face so that it looks lit by the flash of the
- * camera, as ln(brightness) for each pixel of shape: the light it should have
- * minus the light it has. The latter is fitted: brightness as a smooth function
- * of the direction, from whatever skin is visible. lnY, skin: whole picture, w wide.
- */
-export function relightFace(shape, lnY, skin, w) {
-  const { D, inside, features } = shape, at = []; let sum = 0;
-  for (let y = 0; y < shape.h; y++) for (let x = 0; x < shape.w; x++) {
-    const i = y * shape.w + x, j = (shape.y + y) * w + shape.x + x;
-    if (inside[i] && features[i] < 0.3 && skin[j] > 0.6 && D[i * 3 + 2] > 0.12) at.push(i, j);
-  }
-  const n = at.length / 2; if (n < 60) return null;
-  const step = Math.max(1, Math.floor(n / 4000)), t = new Float64Array(TERMS), weight = [], c = new Float64Array(TERMS);
-  const some = []; for (let k = 0; k < n; k += step) { some.push(k); sum += lnY[at[k * 2 + 1]]; }
-  const mean = sum / some.length;
-  for (let turn = 0; turn < 4; turn++) {      // least squares, then again without what does not fit (shadows, hair, shine)
-    const M = Array.from({ length: TERMS }, () => new Float64Array(TERMS + 1)); let all = 0;
-    some.forEach((k, q) => {
-      const i = at[k * 2] * 3, v = lnY[at[k * 2 + 1]] - mean, f = weight[q] ?? 1; terms(D[i], D[i + 1], D[i + 2], t); all += f;
-      for (let a = 0; a < TERMS; a++) { const g = f * t[a]; for (let b = a; b < TERMS; b++) M[a][b] += g * t[b]; M[a][TERMS] += g * v; }
-    });
-    for (let a = 0; a < TERMS; a++) { for (let b = 0; b < a; b++) M[a][b] = M[b][a]; if (a) M[a][a] += (a < 4 ? 0.002 : 0.006) * all; }      // directions nobody has seen: no guesses
-    for (let a = 0; a < TERMS; a++) for (let b = 0; b < TERMS; b++) if (b !== a) { const f = M[b][a] / M[a][a]; for (let k = a; k <= TERMS; k++) M[b][k] -= f * M[a][k]; }
-    for (let a = 0; a < TERMS; a++) c[a] = M[a][TERMS] / M[a][a];
-    some.forEach((k, q) => { const i = at[k * 2] * 3, v = lnY[at[k * 2 + 1]] - mean; terms(D[i], D[i + 1], D[i + 2], t); let f = 0; for (let a = 0; a < TERMS; a++) f += c[a] * t[a]; weight[q] = 1 / (1 + ((v - f) / 0.18) ** 2); });
-  }
-  const G = new Float32Array(shape.w * shape.h), list = [];
-  for (let i = 0; i < G.length; i++) if (inside[i]) {
-    const x = D[i * 3], y = D[i * 3 + 1], z = Math.max(D[i * 3 + 2], 0.1); terms(x, y, z, t); let f = 0; for (let a = 0; a < TERMS; a++) f += c[a] * t[a];
-    G[i] = flash(x, y, z) - f;
-  }
-  for (const k of some) list.push(G[at[k * 2]]);
-  list.sort((a, b) => a - b); const mid = list[list.length >> 1];      // the face as a whole stays as bright as it is
-  for (let i = 0; i < G.length; i++) if (inside[i]) G[i] = Math.max(-1, Math.min(1, G[i] - mid));
-  return { G, n };
+  for (const at of [ring(LIPS, 1.2), ...EYES.map((e) => ring(e, 1.9)), ...BROWS.map((e) => ring(e, 1.3))]) polygon(at, bw, bh, (i, k) => { features[i] = Math.max(features[i], k); });
+  return { x: bx, y: by, w: bw, h: bh, size, inside, lips, mouth, features };
 }
 
 // The triangles between the points of the face model (Apache-2.0, see model/README.md).
-// How much brighter (ln, in steps of 1/200) a flash leaves every point of a face than smooth shading by its
-// shape does: the sides of the nose are dark and its tip shines, the eyes are open, the temples fall away.
-const SCULPT = new Int8Array(Uint8Array.from(atob(
-  'ChIR0gzl9gMGFjUSGSIj7QwgHhYXABoXEfwn+OUA/wcFIPf8HxIp9BokLg368NTz3tQP3zDw/g8WHQ0VVUZS8fBBHTLiD971HA05GkgoR/w3JiQUCgT5DBj65+f+/RQsLgfxIBMU+/sdDPodHCsEDi' +
-  'kN57sACAwbGQrcFe4E7v7sHhi+AjO8MQ/7L/0VAxL1ITMIGT0QGidMOD091nheZ0tcABbu8OzbGh4KMQxg1FYyDBb69PcRXVghERzaCSRBJfMG49nvzR4ZDBUiCiUpHA7pEBIgLBANJdfv6736/wcN' +
-  'DRn9DhMXHB8I/ePC/CAZACEAJPffSAnSGyAAGhcR/Cf45QD/BwUg9/wfByn0GiBbDfrw1PPx1A/fMPD+DxYdBxVVRE/x60EdMuIP3vUcDTkpRghHJTckJBQKBAwMGA3n6f77Lhsi8SATFB77HQz6HR' +
-  'wrBA4pDefWAAgMGxkK3BXuBO7+7PsYvgIzvDEP/C/9FRES9SEz/Rk9EBo4Pj3WeF5nS1wAFvAV2x4KMQxg1DIMFPr0/BFYWy4RHNoJJFMl8wbZzQwVIgolKRwO6RASICwQDSXX7+O9+v8HDQ0Z/Q4T' +
-  'FxwfCP3swvwACRAhBCT330gJ'), (c) => c.charCodeAt(0)).buffer);
 const MESH = new Uint16Array(Uint8Array.from(atob(
   'rQCbAIUA9gAhAAcAfgGOAWoBBwHSAfkANAGfAUQBTgBfAL8AZAGFAQgBfwAiAKIAcAEIAYUBiwCiACIACwEAAC4BJQBIAAAACwAuAQAACwAAAEgAXQHDAV4BeAB5AOcAxAFeAcMB6ADnAHkACwEuAQ' +
   '0BJQAnAEgALwENAS4BSQBIACcAZQFXAV4BgAB5AHIAFQFeAVcBLwByAHkAXgHEAWUBeQCAAOgAxQFlAcQB6QDoAIAAKwFNASkBRQBDAGgATAEpAU0BZwBoAEMArwCYAIwBrwCrAJgAeQGMAZgAlACY' +
